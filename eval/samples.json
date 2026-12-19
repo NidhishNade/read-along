@@ -1,0 +1,9 @@
+[
+  {"id": "case-type", "text": "A case type is a template for a business transaction. It defines the stages, processes, and steps that a case follows from creation to resolution. For example, an insurance claim moves through Create, Review, Approve, and Resolve."},
+  {"id": "stages", "text": "Stages represent the major milestones of a case, i.e. the points where the case changes hands or status. Each stage contains one or more processes, and each process contains steps, e.g. a form to collect data or an automated email."},
+  {"id": "data-page", "text": "A data page (also called a declare page) retrieves data from a source, such as a database or a REST API, and caches it in memory. Pega 8.7 lets you scope data pages to a thread, requestor, or node, which affects performance and freshness."},
+  {"id": "sla", "text": "A service-level agreement, or SLA, sets goals and deadlines for completing work. When an assignment passes its goal, its urgency increases by 10; when it passes the deadline, the case can escalate to a manager automatically."},
+  {"id": "constellation", "text": "Constellation is Pega's modern UI architecture. Instead of designing every screen by hand, you configure views, and Constellation renders them consistently with the design system—so apps stay accessible & upgrade-friendly."},
+  {"id": "jargon", "text": "Use the App Studio and Dev Studio workspaces together: configure the DCO in App Studio, then open the rulesets, when rules, and decision tables in Dev Studio. Check the Tracer and the Clipboard when a flow action fails."},
+  {"id": "list-heading", "text": "Key benefits of Situational Layer Cake. Reuse rules across divisions. Specialise behaviour by class, ruleset, or circumstance. Reduce maintenance costs by ~30% in large organisations."}
+]

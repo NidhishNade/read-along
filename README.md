@@ -1,0 +1,78 @@
+# 🔊 Read Along
+
+**Free, open-source read-aloud for learning.** Hear any web page (Pega Academy, docs, articles, PDFs)
+in a clear, lively **British** (or American) voice while the current sentence is highlighted, so you
+read and listen at the same time. Optionally ask a **local AI** to "explain this simply".
+
+- 🗣 Natural open-source voices: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0),
+  running on **your** computer, so there are no accounts, no API keys and no cost.
+- 🟨 Sentence highlighting that never alters the page (CSS Custom Highlight API).
+- ⏯ Floating player: previous / pause / next / stop, **Alt+click** any sentence to jump there.
+- 💡 "Explain simply" + glossary using your local [Ollama](https://ollama.com) model.
+- 🔌 Works with no setup too: it falls back to Chrome's built-in "Google UK English" voice.
+- 🔒 Private: everything stays on `127.0.0.1`. No analytics.
+
+## Quick start
+
+### 1. Install the extension (2 minutes)
+1. Download or clone this repository.
+2. Open `chrome://extensions`, switch on **Developer mode** (top right).
+3. Click **Load unpacked** and choose the `extension/` folder.
+4. Pin 🔊 Read Along to the toolbar.
+
+You can now read pages with Chrome's built-in voice. For the much nicer Kokoro voice, continue to step 2.
+
+### 2. Start the voice companion (natural voice)
+Needs Python 3.10–3.12.
+
+```powershell
+cd companion
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python server.py
+```
+(macOS/Linux: `source .venv/bin/activate && pip install -r requirements.txt && python server.py`, or `./start.sh`.)
+
+The first run downloads the voice model (~330 MB). When you see
+`Read Along companion ready on http://127.0.0.1:8765`, the popup's light turns green.
+
+### 3. (Optional) Local AI "Explain simply"
+Install [Ollama](https://ollama.com), then `ollama pull qwen2.5:7b-instruct`. Change the model in the
+extension's **Options** page.
+
+## How to use
+| Action | How |
+|---|---|
+| Read the page (or your selection) | Toolbar popup → **Read page / selection**, or **Alt+Shift+R** |
+| Read from where you are | Popup → **From top of screen**, or right-click → *Read aloud: from top of screen* |
+| Pause / resume | **Alt+Shift+R** or ⏸ in the floating player |
+| Jump to a sentence | **Alt+click** it |
+| Explain a paragraph | 💡 in the player, or select text → right-click → *Explain simply (local AI)* |
+| PDFs | Select text in the PDF → right-click → *Read aloud: selection* (no highlight in Chrome's PDF viewer) |
+
+### Voices
+| Voice | Accent | Character |
+|---|---|---|
+| `bf_emma` | British | bright and clear (default) |
+| `bm_george` | British | confident |
+| `bf_isabella`, `bm_fable`, `bm_lewis` | British | warm / lively / calm |
+| `af_heart`, `af_bella`, `am_michael` | American | energetic / upbeat / steady |
+
+See [`eval/report.md`](eval/report.md) for measured clarity scores.
+
+## Quality checks
+- `node eval/test_text.mjs`: sentence splitting and speech normalisation (e.g. → "for example", URLs → "link").
+- `python eval/clarity_eval.py`: speaks sample lessons, transcribes them back with faster-whisper,
+  and measures **word error rate**, **words per minute**, and a local-LLM **gist score /10**.
+
+## Security
+The companion only listens on `127.0.0.1`. It refuses requests from websites (only `chrome-extension://`
+origins) and checks the `Host` header to block DNS rebinding. To lock it to your copy of the extension,
+start it with `READALONG_EXTENSION_ID=<id shown in Options>`.
+
+## Roadmap
+Word-level highlighting · full PDF reading with highlight (pdf.js viewer) · iframe content · no-install
+in-browser voice (kokoro-js / WebGPU) · Chrome Web Store release.
+
+## Licence
+MIT (see [LICENSE](LICENSE)). Voices: Kokoro-82M, Apache-2.0. Contributions welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

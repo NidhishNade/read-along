@@ -1,0 +1,201 @@
+"""Read Along companion server — free, local, open-source voices for the Chrome extension.
+
+Runs Kokoro-82M (Apache-2.0) on http://127.0.0.1:8765 and proxies "explain" requests to a local
+Ollama model. Nothing leaves your computer.
+
+  GET  /health                 -> {"ok": true, "kokoro": bool, "ollama": bool}
+  GET  /voices                 -> list of voices
+  POST /tts      {text, voice, speed}       -> audio/wav
+  POST /explain  {text, mode, model}        -> {"text": "..."}   mode: explain | glossary
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import threading
+import urllib.request
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+import soundfile as sf
+
+# If the voice model is already downloaded, don't contact the internet at all (faster, private).
+# (Must run before huggingface_hub is imported, because it reads HF_HUB_OFFLINE at import time.)
+_hf_home = os.environ.get("HF_HUB_CACHE") or os.path.join(
+    os.environ.get("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface")), "hub")
+if os.path.isdir(os.path.join(_hf_home, "models--hexgrad--Kokoro-82M", "snapshots")):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+VOICES = [
+    {"id": "bf_emma", "label": "Emma — British, bright & clear (recommended)", "lang": "en-GB"},
+    {"id": "bf_isabella", "label": "Isabella — British, warm", "lang": "en-GB"},
+    {"id": "bm_george", "label": "George — British, confident", "lang": "en-GB"},
+    {"id": "bm_fable", "label": "Fable — British, lively", "lang": "en-GB"},
+    {"id": "bm_lewis", "label": "Lewis — British, calm", "lang": "en-GB"},
+    {"id": "af_heart", "label": "Heart — American, energetic", "lang": "en-US"},
+    {"id": "af_bella", "label": "Bella — American, upbeat", "lang": "en-US"},
+    {"id": "am_michael", "label": "Michael — American, steady", "lang": "en-US"},
+]
+VOICE_IDS = {v["id"] for v in VOICES}
+MAX_CHARS = 2000
+SAMPLE_RATE = 24000
+OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+DEFAULT_MODEL = os.environ.get("READALONG_MODEL", "qwen2.5:7b-instruct")
+EXTENSION_ID = os.environ.get("READALONG_EXTENSION_ID", "").strip()
+PORT = 8765
+
+PROMPTS = {
+    "explain": (
+        "You are a friendly tutor. Explain the passage below in plain British English for a beginner, "
+        "in 3 to 5 short spoken sentences. Keep every key idea; do not add facts that are not in it. "
+        "Then write 'Key terms:' and give up to 3 terms from the passage, each with a one-line meaning. "
+        "No markdown, no bullet symbols.\n\nPassage:\n{text}"
+    ),
+    "glossary": (
+        "List the technical words or jargon in the passage below (up to 6). For each, give a one-line "
+        "plain-English meaning based on the passage, as 'Term: meaning.' on its own line. No markdown."
+        "\n\nPassage:\n{text}"
+    ),
+}
+
+_pipelines: dict = {}
+_lock = threading.Lock()
+_cache: "OrderedDict[tuple, bytes]" = OrderedDict()
+
+
+def pipeline_for(voice: str):
+    from kokoro import KPipeline  # imported lazily so /health works while loading
+
+    lang = "b" if voice.startswith("b") else "a"
+    if lang not in _pipelines:
+        _pipelines[lang] = KPipeline(lang_code=lang, repo_id="hexgrad/Kokoro-82M")
+    return _pipelines[lang]
+
+
+def synthesize(text: str, voice: str, speed: float) -> bytes:
+    key = (text, voice, round(speed, 2))
+    with _lock:  # Kokoro is not thread-safe; the cache is shared too
+        if key in _cache:
+            _cache.move_to_end(key)
+            return _cache[key]
+        pipe = pipeline_for(voice)
+        parts = [np.asarray(audio) for _, _, audio in pipe(text, voice=voice, speed=speed) if audio is not None]
+        audio = np.concatenate(parts) if parts else np.zeros(SAMPLE_RATE // 4, dtype=np.float32)
+        audio = np.concatenate([audio, np.zeros(int(SAMPLE_RATE * 0.12), dtype=np.float32)])  # tiny breath
+        buf = io.BytesIO()
+        sf.write(buf, audio, SAMPLE_RATE, format="WAV", subtype="PCM_16")
+        data = buf.getvalue()
+        _cache[key] = data
+        if len(_cache) > 200:
+            _cache.popitem(last=False)
+        return data
+
+
+def ollama_generate(prompt: str, model: str) -> str:
+    body = json.dumps({"model": model, "prompt": prompt, "stream": False,
+                       "options": {"temperature": 0.2}}).encode()
+    req = urllib.request.Request(f"{OLLAMA}/api/generate", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return json.loads(r.read())["response"].strip()
+
+
+def ollama_up() -> bool:
+    try:
+        urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ReadAlong/1.0"
+
+    def _origin_ok(self) -> bool:
+        """Only the extension (or local tools with no Origin, e.g. the eval script) may call us.
+
+        * Websites are refused by Origin, so a page can't burn your CPU or reach Ollama through us.
+        * Host must be 127.0.0.1/localhost, which blocks DNS-rebinding tricks.
+        * We send no CORS headers: the extension's host_permissions don't need them.
+        """
+        host = (self.headers.get("Host") or "").lower()
+        if host not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        if EXTENSION_ID:
+            return origin == f"chrome-extension://{EXTENSION_ID}"
+        return origin.startswith("chrome-extension://")
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, obj):
+        self._send(code, json.dumps(obj).encode())
+
+    def do_OPTIONS(self):
+        self._json(403, {"error": "preflight not supported"})
+
+    def do_GET(self):
+        if not self._origin_ok():
+            return self._json(403, {"error": "origin not allowed"})
+        if self.path == "/health":
+            return self._json(200, {"ok": True, "kokoro": True, "ollama": ollama_up(), "model": DEFAULT_MODEL})
+        if self.path == "/voices":
+            return self._json(200, VOICES)
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._origin_ok():
+            return self._json(403, {"error": "origin not allowed"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length > 64_000:
+                return self._json(413, {"error": "too large"})
+            data = json.loads(self.rfile.read(length) or b"{}")
+            text = str(data.get("text", "")).strip()[:MAX_CHARS]
+            if not text:
+                return self._json(400, {"error": "text required"})
+            if self.path == "/tts":
+                voice = data.get("voice", "bf_emma")
+                voice = voice if voice in VOICE_IDS else "bf_emma"
+                speed = min(max(float(data.get("speed", 1.05)), 0.6), 1.6)
+                return self._send(200, synthesize(text, voice, speed), "audio/wav")
+            if self.path == "/explain":
+                mode = data.get("mode", "explain")
+                prompt = PROMPTS.get(mode, PROMPTS["explain"]).format(text=text)
+                model = str(data.get("model") or DEFAULT_MODEL)
+                return self._json(200, {"text": ollama_generate(prompt, model)})
+            self._json(404, {"error": "not found"})
+        except Exception as e:  # keep the server alive, report the problem
+            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+    def log_message(self, fmt, *args):
+        pass  # quiet
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Read Along companion server")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-warmup", action="store_true")
+    args = ap.parse_args()
+    global PORT
+    PORT = args.port
+    if not args.no_warmup:
+        print("Loading Kokoro voice model (first run downloads ~330 MB)...", flush=True)
+        synthesize("Ready.", "bf_emma", 1.0)
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"Read Along companion ready on http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

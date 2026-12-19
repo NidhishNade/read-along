@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Read Along — settings</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:560px;margin:32px auto;padding:0 16px}
+label{display:grid;gap:4px;margin:14px 0}input{padding:8px;font:inherit}button{padding:8px 14px;font:inherit}
+code{background:#f3f4f6;padding:2px 5px;border-radius:4px}</style></head>
+<body>
+<h1>🔊 Read Along — settings</h1>
+<label>Companion server URL <input id="server" placeholder="http://127.0.0.1:8765"></label>
+<label>Local AI model (Ollama) <input id="model" placeholder="qwen2.5:7b-instruct"></label>
+<button id="save">Save</button> <span id="msg"></span>
+<h2>Extra safety (optional)</h2>
+<p>Lock the companion server to this extension only: start it with
+<code>READALONG_EXTENSION_ID=<span id="eid"></span></code> set in the environment.</p>
+<script src="options.js"></script>
+</body></html>

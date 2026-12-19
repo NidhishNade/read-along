@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Read Along — free read-aloud for learning",
+  "short_name": "Read Along",
+  "version": "0.1.0",
+  "description": "Hear any page read aloud in a clear British (or US) voice while the sentence is highlighted. Free, open-source voices; optional local AI 'explain simply'.",
+  "permissions": ["storage", "contextMenus", "offscreen", "tts", "activeTab", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Read Along (Alt+Shift+R)",
+    "default_icon": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "options_page": "options.html",
+  "commands": {
+    "toggle-read": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "Read the selection / page, or pause and resume"
+    }
+  }
+}

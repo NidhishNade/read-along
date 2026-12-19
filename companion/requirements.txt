@@ -1,0 +1,4 @@
+kokoro>=0.9.4
+soundfile>=0.12
+numpy
+# kokoro pulls in torch, misaki and espeakng-loader (bundled espeak-ng for unknown words)

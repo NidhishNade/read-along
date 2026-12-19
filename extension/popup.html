@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Read Along</title>
+<style>
+  body{font:14px/1.4 system-ui,sans-serif;margin:0;width:310px;color:#111}
+  header{background:#1f2937;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center}
+  header b{font-size:15px} .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#9ca3af;margin-right:5px}
+  .ok{background:#22c55e}.bad{background:#ef4444}
+  main{padding:12px 14px;display:grid;gap:10px}
+  .btns{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  button{padding:8px;border:0;border-radius:8px;background:#ffd43b;font-weight:600;cursor:pointer}
+  button.sec{background:#e5e7eb;font-weight:500}
+  label{display:grid;gap:3px;font-size:12px;color:#374151}
+  select,input[type=range]{width:100%}
+  small{color:#6b7280}
+</style>
+</head>
+<body>
+<header><b>🔊 Read Along</b><span id="status"><span class="dot"></span>checking…</span></header>
+<main>
+  <div class="btns">
+    <button id="readAuto" title="Reads your selection, or the whole page">Read page / selection</button>
+    <button id="readScreen" class="sec">From top of screen</button>
+    <button id="toggle" class="sec">Pause / resume</button>
+    <button id="stop" class="sec">Stop</button>
+  </div>
+  <label>Voice engine
+    <select id="engine">
+      <option value="kokoro">Kokoro — natural open-source voice (local)</option>
+      <option value="chrome">Chrome built-in voice (no setup)</option>
+    </select>
+  </label>
+  <label id="voiceWrap">Voice <select id="voice"></select></label>
+  <label id="chromeVoiceWrap" hidden>Chrome voice <select id="chromeVoice"></select></label>
+  <label>Speed <span id="speedVal"></span><input id="speed" type="range" min="0.8" max="1.4" step="0.05"></label>
+  <small>Tip: <b>Alt+Shift+R</b> read/pause · <b>Alt+click</b> a sentence to jump · right-click text → <i>Explain simply</i>.</small>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

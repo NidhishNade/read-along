@@ -1,0 +1,5 @@
+companion/.venv/
+__pycache__/
+eval/audio/
+eval/*.wav
+*.zip
