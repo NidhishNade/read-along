@@ -40,7 +40,7 @@ Or run `powershell -ExecutionPolicy Bypass -File companion\start.ps1`, which doe
 cd companion
 python3.12 -m venv .venv
 # Linux only: CPU-only torch avoids a multi-GB CUDA download (skip on macOS)
-.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu   # Linux: avoids a multi-GB CUDA download
+.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python server.py
 ```
