@@ -20,7 +20,7 @@
 | `lib/text.js` | Pure functions (unit-tested in Node): `normalizeForSpeech`, `splitSentences`. |
 | `content.js` | Collect readable blocks, highlight the current sentence with the CSS Custom Highlight API (page DOM untouched), floating mini-bar (play/pause, stop, prev/next sentence, explain), Alt+click a sentence to jump to it. |
 | `background.js` | Playback queue (sentence list, index, state), engine selection, prefetch next 2 Kokoro clips, fallback to Chrome voice if companion is down, context menus ("Read selection", "Read from here", "Explain simply"). |
-| `offscreen.html/js` | Plays audio from base64 WAV, reports `ended`. |
+| `offscreen.html/js` | Fetches each WAV from the companion, plays it from a blob URL (prefetching 2 ahead), reports progress / done. |
 | `popup.html/js` | Start/stop, voice, speed, engine, server status light. |
 | `options.html/js` | Server URL, LLM model, highlight colour. |
 

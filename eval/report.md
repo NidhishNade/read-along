@@ -59,3 +59,11 @@ Pass bar: mean gist ≥ 9, every sample ≥ 8, mean WER ≤ 8 %, rate 150–185 
 - **af_heart / constellation:** Constellation is Pega's modern UI architecture. Instead of designing every screen by hand, you configure views, and Constellation renders them consistently with the design system, so apps stay accessible and upgrade-friendly.
 - **af_heart / jargon:** Use the App Studio and Dev Studio workspaces together, configure the DCO in App Studio, then open the rule sets when rules and decision tables in Dev Studio. Check the tracer and the clipboard when a flow action fails.
 - **af_heart / list-heading:** Key benefits of situational layer cake. Reuse rules across divisions. Specialize behavior by class, rule set, or circumstance. Reduce maintenance costs by about 30% in large organizations.
+## Overseer verdict (2026-12-20, pass mark 9/10)
+Code and machine eval: **9.0/10, PASS**. Outstanding gate: the human listening check below.
+
+## Human check (pending)
+Listen to `bf_emma` on one real Pega Academy lesson for ~3 minutes at ×1.05, then record:
+- Clear? (yes/no) · Not jumbled? (yes/no) · Energetic enough? (yes/no)
+- Words misheard:
+If it sounds flat, raise the default speed to ×1.1 and re-run `eval/clarity_eval.py`.
