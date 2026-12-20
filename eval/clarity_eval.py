@@ -116,10 +116,10 @@ def main():
 
     lines = ["# Read Along — clarity & gist report", "",
              f"Judge: `{args.judge}` (local Ollama) · ASR: faster-whisper `{args.whisper}` · speed ×{args.speed}", "",
-             "Pass bar: mean gist ≥ 8, every sample ≥ 7, mean WER ≤ 8 %, rate 150–185 wpm.", "",
+             "Pass bar: mean gist ≥ 9, every sample ≥ 8, mean WER ≤ 8 %, rate 150–185 wpm.", "",
              "| Voice | Mean gist | Min gist | Mean WER | Words/min | Pass |", "|---|---|---|---|---|---|"]
     for v, (mg, mn, mw, r) in summary.items():
-        ok = mg >= 8 and mn >= 7 and mw <= 0.08 and 150 <= r <= 185
+        ok = mg >= 9 and mn >= 8 and mw <= 0.08 and 150 <= r <= 185
         lines.append(f"| {v} | {mg:.1f} | {mn} | {mw:.1%} | {r:.0f} | {'✅' if ok else '❌'} |")
     lines += ["", "## Per sample", "", "| Voice | Sample | Gist | WER | wpm | Judge reason |", "|---|---|---|---|---|---|"]
     for v, sid, sc, e, r, _, reason, _ in rows:

@@ -17,7 +17,7 @@ clear, energetic **British English** voices, plus a local-LLM "explain this simp
 | R5 | How to keep the gist when speaking? | Text normalisation: expand abbreviations (e.g. → "for example", i.e. → "that is", etc. → "et cetera"), say URLs as "link", collapse bullets, keep headings as their own sentence with a pause, robust sentence splitter that doesn't break on "e.g." / "v1.2" / "Mr.". |
 | R6 | "Energetic but clear"? | Kokoro speed 1.05–1.1 with `bf_emma` (bright, crisp). Short sentence chunks keep pacing lively; brief gap between blocks for comprehension. User speed slider 0.8–1.4. |
 | R7 | Using the local LLM | Ollama (`qwen2.5:7b-instruct`) via the companion server (avoids Ollama's browser-origin block): **Explain simply** (plain-English rewrite + 3 key terms) and **Glossary** for a paragraph, then read it aloud. Runs locally → zero cloud tokens. |
-| R8 | How do we *measure* clarity & gist (Overseer)? | Objective loop: text → Kokoro audio → **faster-whisper** transcript → (1) word error rate vs source, (2) Ollama judge rates "could a learner get the gist?" 1–10. Target: **WER ≤ 8 %, gist ≥ 8/10** on a Pega-style test set. |
+| R8 | How do we *measure* clarity & gist (Overseer)? | Objective loop: text → Kokoro audio → **faster-whisper** transcript → (1) word error rate vs source, (2) Ollama judge rates "could a learner get the gist?" 1–10. Target: **WER ≤ 8 %, gist ≥ 9/10** on a Pega-style test set. |
 
 ## Sources to confirm during build
 - Kokoro voices list (hexgrad/Kokoro-82M `VOICES.md`), `KPipeline(lang_code='b')` for British.

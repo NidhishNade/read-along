@@ -2,7 +2,7 @@
 
 Judge: `gemma4:12b` (local Ollama) · ASR: faster-whisper `small.en` · speed ×1.05
 
-Pass bar: mean gist ≥ 8, every sample ≥ 7, mean WER ≤ 8 %, rate 150–185 wpm.
+Pass bar: mean gist ≥ 9, every sample ≥ 8, mean WER ≤ 8 %, rate 150–185 wpm.
 
 | Voice | Mean gist | Min gist | Mean WER | Words/min | Pass |
 |---|---|---|---|---|---|

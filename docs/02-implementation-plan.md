@@ -31,7 +31,7 @@
 ## Quality / Overseer harness (`eval/`)
 - `samples.json` — Pega-style paragraphs (case types, stages, data pages, SLAs) + tricky text (e.g., i.e., v8.7, URLs, bullet lists).
 - `test_text.mjs` — unit tests for splitter/normaliser.
-- `clarity_eval.py` — for each sample: normalise → Kokoro → faster-whisper → WER; Ollama judge gives gist score 1–10 with reason. Writes `eval/report.md`. Pass bar: mean gist ≥ 8, each ≥ 7, mean WER ≤ 8 %.
+- `clarity_eval.py` — for each sample: normalise → Kokoro → faster-whisper → WER; Ollama judge gives gist score 1–10 with reason. Writes `eval/report.md`. Pass bar: mean gist ≥ 9, each ≥ 8, mean WER ≤ 8 %.
 
 ## Key decisions
 1. Sentence-level chunks (not whole page) → fast first audio (< 1.5 s), precise highlight, easy skip.
