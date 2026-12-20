@@ -66,9 +66,15 @@ See [`eval/report.md`](eval/report.md) for measured clarity scores.
   and measures **word error rate**, **words per minute**, and a local-LLM **gist score /10**.
 
 ## Security
-The companion only listens on `127.0.0.1`. It refuses requests from websites (only `chrome-extension://`
-origins) and checks the `Host` header to block DNS rebinding. To lock it to your copy of the extension,
-start it with `READALONG_EXTENSION_ID=<id shown in Options>`.
+- The companion only listens on `127.0.0.1`, so nothing on your network or the internet can reach it.
+- It refuses requests from websites (only `chrome-extension://` origins) and checks the `Host` header
+  to block DNS rebinding.
+- **Pinned to your extension automatically:** the first extension that connects is remembered in
+  `~/.read-along/pinned_extension`, and every other extension is refused from then on.
+  If you reinstall the extension from a different folder (its ID changes), run
+  `python companion/server.py --reset-pin`. To pin a fixed ID yourself, set `READALONG_EXTENSION_ID`.
+- The floating player uses a *closed* shadow root, so the page's own scripts can't read or press it.
+- Nothing is sent to the cloud: the text goes only to the companion and Ollama on your own PC.
 
 ## Roadmap
 Word-level highlighting · full PDF reading with highlight (pdf.js viewer) · iframe content · no-install

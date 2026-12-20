@@ -9,8 +9,9 @@ code{background:#f3f4f6;padding:2px 5px;border-radius:4px}</style></head>
 <label>Companion server URL <input id="server" placeholder="http://127.0.0.1:8765"></label>
 <label>Local AI model (Ollama) <input id="model" placeholder="qwen2.5:7b-instruct"></label>
 <button id="save">Save</button> <span id="msg"></span>
-<h2>Extra safety (optional)</h2>
-<p>Lock the companion server to this extension only: start it with
-<code>READALONG_EXTENSION_ID=<span id="eid"></span></code> set in the environment.</p>
+<h2>Safety</h2>
+<p>The companion server pins itself to the first extension that connects, and refuses all others.
+This extension's ID is <code><span id="eid"></span></code>. If the server says "origin not allowed"
+after you reinstall the extension, restart it with <code>--reset-pin</code>.</p>
 <script src="options.js"></script>
 </body></html>

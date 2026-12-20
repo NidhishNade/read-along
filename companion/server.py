@@ -18,6 +18,7 @@ import threading
 import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -45,7 +46,33 @@ SAMPLE_RATE = 24000
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 DEFAULT_MODEL = os.environ.get("READALONG_MODEL", "qwen2.5:7b-instruct")
 EXTENSION_ID = os.environ.get("READALONG_EXTENSION_ID", "").strip()
+# Trust on first use: the first extension that calls us is remembered here, and every other
+# extension is refused after that. Kept outside the repo so it is never committed.
+PIN_FILE = Path(os.environ.get("READALONG_PIN_FILE") or Path.home() / ".read-along" / "pinned_extension")
+_pin_lock = threading.Lock()
 PORT = 8765
+
+
+def pinned_id() -> str:
+    if EXTENSION_ID:
+        return EXTENSION_ID
+    try:
+        return PIN_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def pin(ext_id: str) -> bool:
+    """Pin ext_id if nothing is pinned yet. Returns True if ext_id is (now) the pinned one."""
+    with _pin_lock:
+        current = pinned_id()
+        if current:
+            return current == ext_id
+        PIN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PIN_FILE.write_text(ext_id, encoding="utf-8")
+        print(f"Pinned to extension {ext_id}. Other extensions are now refused "
+              f"(run with --reset-pin to change).", flush=True)
+        return True
 
 PROMPTS = {
     "explain": (
@@ -127,9 +154,13 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is None:
             return True
-        if EXTENSION_ID:
-            return origin == f"chrome-extension://{EXTENSION_ID}"
-        return origin.startswith("chrome-extension://")
+        prefix = "chrome-extension://"
+        if not origin.startswith(prefix):
+            return False
+        ext_id = origin[len(prefix):].strip("/")
+        if not ext_id.isalpha() or len(ext_id) != 32:  # real extension IDs are 32 letters a-p
+            return False
+        return pin(ext_id)
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json"):
         self.send_response(code)
@@ -186,9 +217,17 @@ def main():
     ap = argparse.ArgumentParser(description="Read Along companion server")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-warmup", action="store_true")
+    ap.add_argument("--reset-pin", action="store_true",
+                    help="forget the pinned extension; the next extension to connect gets pinned")
     args = ap.parse_args()
     global PORT
     PORT = args.port
+    if args.reset_pin and PIN_FILE.exists():
+        PIN_FILE.unlink()
+        print("Pinned extension forgotten.", flush=True)
+    pid = pinned_id()
+    print(f"Pinned extension: {pid}" if pid else "No extension pinned yet: the first one to connect will be.",
+          flush=True)
     if not args.no_warmup:
         print("Loading Kokoro voice model (first run downloads ~330 MB)...", flush=True)
         synthesize("Ready.", "bf_emma", 1.0)

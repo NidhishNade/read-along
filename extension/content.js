@@ -167,7 +167,8 @@
     host = document.createElement("div");
     host.className = "ra-host";
     host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483647;";
-    const sh = host.attachShadow({ mode: "open" });
+    // "closed": page scripts get host.shadowRoot === null, so they can't read or click the bar.
+    const sh = host.attachShadow({ mode: "closed" });
     sh.innerHTML = `
       <style>
         .bar{font:13px/1.3 system-ui,sans-serif;background:#1f2937;color:#fff;border-radius:14px;padding:8px 10px;
