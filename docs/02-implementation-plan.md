@@ -18,7 +18,7 @@
 |------|-----|
 | `manifest.json` | MV3; perms `storage, contextMenus, offscreen, tts, activeTab, scripting`; host `http://127.0.0.1/*`; command Alt+Shift+R. |
 | `lib/text.js` | Pure functions (unit-tested in Node): `normalizeForSpeech`, `splitSentences`. |
-| `content.js` | Collect readable blocks, wrap sentences in `<span class="ra-s">`, highlight current, floating mini-bar (play/pause, stop, prev/next sentence, explain), click a sentence to start from it. |
+| `content.js` | Collect readable blocks, highlight the current sentence with the CSS Custom Highlight API (page DOM untouched), floating mini-bar (play/pause, stop, prev/next sentence, explain), Alt+click a sentence to jump to it. |
 | `background.js` | Playback queue (sentence list, index, state), engine selection, prefetch next 2 Kokoro clips, fallback to Chrome voice if companion is down, context menus ("Read selection", "Read from here", "Explain simply"). |
 | `offscreen.html/js` | Plays audio from base64 WAV, reports `ended`. |
 | `popup.html/js` | Start/stop, voice, speed, engine, server status light. |

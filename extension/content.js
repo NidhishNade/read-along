@@ -217,7 +217,7 @@
     const it = items[current] || items[0];
     if (!it) return;
     chrome.runtime.sendMessage({ type: "control", action: "pause" });
-    panel("Thinking on your computer (local AI)…");
+    panel("Thinking on your computer (local AI)… the first answer can take about 30 seconds.");
     const res = await chrome.runtime.sendMessage({ type: "explain", text: it.para });
     panel(res && res.text ? res.text : "⚠ " + ((res && res.error) || "No answer"));
   }
@@ -237,7 +237,7 @@
       case "resumed": setPlaying(true); break;
       case "stopped": stopped(); break;
       case "notice": notice(msg.text); break;
-      case "explainStart": panel("Thinking on your computer (local AI)…"); break;
+      case "explainStart": panel("Thinking on your computer (local AI)… the first answer can take about 30 seconds."); break;
       case "explainResult": panel(msg.text || "⚠ " + msg.error); break;
     }
   });

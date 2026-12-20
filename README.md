@@ -23,15 +23,27 @@ read and listen at the same time. Optionally ask a **local AI** to "explain this
 You can now read pages with Chrome's built-in voice. For the much nicer Kokoro voice, continue to step 2.
 
 ### 2. Start the voice companion (natural voice)
-Needs Python 3.10–3.12.
+Needs **Python 3.10, 3.11 or 3.12**. Kokoro does not support Python 3.13+ yet.
+Check with `py -0` (Windows) or `python3.12 --version` (macOS/Linux).
 
+**Windows (PowerShell):**
 ```powershell
 cd companion
-python -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python server.py
 ```
-(macOS/Linux: `source .venv/bin/activate && pip install -r requirements.txt && python server.py`, or `./start.sh`.)
+Or run `powershell -ExecutionPolicy Bypass -File companion\start.ps1`, which does the same.
+
+**macOS / Linux:**
+```sh
+cd companion
+python3.12 -m venv .venv
+.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu   # Linux: avoids a multi-GB CUDA download
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python server.py
+```
+Or run `./start.sh`, which does the same.
 
 The first run downloads the voice model (~330 MB). When you see
 `Read Along companion ready on http://127.0.0.1:8765`, the popup's light turns green.

@@ -49,6 +49,6 @@ async function startRead(mode) {
     $("status").innerHTML = `<span class="dot ok"></span>voice server on${h.ollama ? " · AI on" : ""}`;
   } catch (e) {
     $("status").innerHTML = `<span class="dot bad"></span>voice server off`;
-    $("status").title = "Start companion/start.ps1 for the natural Kokoro voice. Until then Chrome's built-in voice is used.";
+    $("status").title = "Start the voice server (see README, step 2) for the natural Kokoro voice. Until then Chrome's built-in voice is used.";
   }
 })();

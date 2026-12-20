@@ -76,7 +76,7 @@ async function chromeSpeak(st, i) {
   const gen = ++ttsGen;
   const speakOne = (idx) => {
     if (gen !== ttsGen) return;
-    if (idx >= st.sentences.length) return finish();
+    if (idx >= st.sentences.length) return finish(true);
     onProgress(idx);
     chrome.tts.speak(st.sentences[idx], {
       voiceName, lang: voiceName ? undefined : "en-GB", rate: s.speed, enqueue: false,
@@ -93,6 +93,7 @@ async function chromeSpeak(st, i) {
 async function playFrom(st, i) {
   st.index = Math.max(0, Math.min(i, st.sentences.length - 1));
   st.playing = true;
+  delete st.fresh;
   await setState(st);
   if (st.engine === "kokoro") {
     ttsGen++; chrome.tts.stop();
@@ -132,16 +133,39 @@ async function onProgress(index) {
   else toTab(st.tabId, { type: "progress", index, total: st.sentences.length });
 }
 
-async function finish() {
+// natural=true: the text ran to its end. If it was an explanation read over a lesson,
+// go back to that lesson, paused on the same sentence, instead of ending everything.
+async function finish(natural = false) {
   const st = await getState();
+  if (natural && st && st.resume) {
+    const back = { ...st.resume, playing: false, fresh: true }; // fresh: play must restart the clip
+    silence();
+    await setState(back);
+    toTab(back.tabId, { type: "paused" });
+    if (back.highlight) toTab(back.tabId, { type: "highlight", index: back.index, total: back.sentences.length });
+    else toTab(back.tabId, { type: "progress", index: back.index, total: back.sentences.length });
+    return;
+  }
   if (st) toTab(st.tabId, { type: "stopped" });
   await setState(null);
 }
 
-async function stopAll() {
+function silence() {
   ttsGen++; chrome.tts.stop();
   toOffscreen({ type: "kstop" });
+}
+
+async function stopAll() {
+  silence();
   await finish();
+}
+
+// The lesson an explanation should return to (or null if nothing is being read).
+function lessonOf(st) {
+  if (!st) return null;
+  if (st.resume) return st.resume;
+  const { tabId, sentences, index, highlight, url, engine } = st;
+  return { tabId, sentences, index, highlight, url, engine };
 }
 
 async function control(action, index) {
@@ -150,7 +174,8 @@ async function control(action, index) {
   if (action === "stop") return stopAll();
   if (action === "next") return playFrom(st, st.index + 1);
   if (action === "prev") return playFrom(st, st.index - 1);
-  if (action === "jump") return playFrom(st, index);
+  // Alt+click while an explanation plays: go back to the lesson at the clicked sentence.
+  if (action === "jump") return playFrom(st.resume ? { ...st.resume } : st, index);
   if (action === "pause" || (action === "toggle" && st.playing)) {
     if (st.playing) {
       await mutate((s) => { s.playing = false; });
@@ -161,7 +186,7 @@ async function control(action, index) {
     return;
   }
   if (action === "toggle") {
-    if (st.engine === "kokoro" && (await hasOffscreen())) {
+    if (st.engine === "kokoro" && !st.fresh && (await hasOffscreen())) {
       await mutate((s) => { s.playing = true; });
       toOffscreen({ type: "kresume" });
       toTab(st.tabId, { type: "resumed" });
@@ -202,7 +227,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     if (msg.from === "offscreen") {
       if (msg.type === "progress") await onProgress(msg.index);
-      else if (msg.type === "done") await finish();
+      else if (msg.type === "done") await finish(true);
       else if (msg.type === "kerror") await fallbackToChrome(msg.index, msg.error);
       return;
     }
@@ -211,9 +236,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "control": return control(msg.action, msg.index);
       case "speakText": {   // read text with no highlight (e.g. an explanation)
         const tabId = msg.tabId || (sender.tab && sender.tab.id);
-        await stopAll();
+        // Keep the lesson being read on this tab, so we can return to it afterwards.
+        const old = await getState();
+        const resume = old && old.tabId === tabId ? lessonOf(old) : null;
+        if (resume) silence(); else await stopAll();
         const s = await settings();
-        const st = { tabId, sentences: toSpoken(msg.text), index: 0, engine: s.engine, playing: true, highlight: false };
+        const st = { tabId, sentences: toSpoken(msg.text), index: 0, engine: s.engine, playing: true, highlight: false, resume };
         if (st.sentences.length) await playFrom(st, 0);
         return { ok: true };
       }
@@ -235,15 +263,26 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (!info.url) return;
   const st = await getState();
+  const page = st && (st.highlight ? st : st.resume);
   // Ignore in-page "#section" jumps; stop only when the page itself changes.
-  if (st && st.tabId === tabId && st.highlight && st.url && info.url.split("#")[0] !== st.url) stopAll();
+  if (st && st.tabId === tabId && page && page.url && info.url.split("#")[0] !== page.url) stopAll();
 });
 
-chrome.commands.onCommand.addListener(async (command, tab) => {
+// Alt+Shift+R: pause/resume the tab being read; on any other tab, start reading that tab.
+chrome.commands.onCommand.addListener(onHotkey);
+async function onHotkey(command, tab) {
   if (command !== "toggle-read") return;
-  if (await getState()) return control("toggle");
   const t = tab || (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  const st = await getState();
+  if (st && (!t || st.tabId === t.id)) return control("toggle");
   if (t) start(t.id, "auto");
+}
+
+// Speed or voice changed in the popup while reading: replay the current sentence with it.
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== "sync" || !(changes.speed || changes.voice || changes.chromeVoice)) return;
+  const st = await getState();
+  if (st && st.playing) playFrom(st, st.index);
 });
 
 chrome.runtime.onInstalled.addListener(() => {
