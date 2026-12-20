@@ -17,6 +17,7 @@ let paused = false, pending = null; // pause can arrive while a clip is still be
 const clips = new Map();   // Kokoro: index -> Promise<objectURL>
 const tclips = new Map();  // Teacher: index -> { p: Promise<objectURL>, url, failed }
 let teacherOn = false, teacherBusy = false, playIdx = 0, misses = [];
+const retried = new Set();
 
 const send = (msg) => chrome.runtime.sendMessage({ from: "offscreen", ...msg }).catch(() => {});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -87,8 +88,9 @@ async function teacherFill(g) {
         // ignore cache hits and the very first clip (it includes loading the model)
         if (took > 0.3 && stats.seen++ > 0) { stats.gen += took; stats.dur += t.dur; stats.chars += q.sentences[j].length; }
       } catch (e) {
-        t.failed = true;
-        if (e.status === 503) { teacherOff(String(e.message).replace(/^teacher voice unavailable: /, "")); return; }
+        if (e.status === 503) { t.failed = true; teacherOff(String(e.message).replace(/^teacher voice unavailable: /, "")); return; }
+        // any other one-off error (GPU busy, odd clip): try once more, then let Kokoro read that sentence
+        if (!retried.has(j)) { retried.add(j); tclips.delete(j); await sleep(500); } else t.failed = true;
       }
     }
   } finally {
@@ -104,7 +106,12 @@ function teacherOff(why) {
 // Seconds of ready audio from i onwards, and an estimate of the audio still to be made.
 function buffer(i) {
   let ready = 0, k = i;
-  for (; k < q.sentences.length; k++) { const t = tclips.get(k); if (!t || !t.url) break; ready += t.dur + pace(k).g / 1000; }
+  for (; k < q.sentences.length; k++) {
+    const t = tclips.get(k);
+    if (t && t.failed) { ready += q.sentences[k].length / cps() + pace(k).g / 1000; continue; }   // Kokoro reads it
+    if (!t || !t.url) break;
+    ready += t.dur + pace(k).g / 1000;
+  }
   let todo = 0;
   for (let m = k; m < q.sentences.length; m++) todo += q.sentences[m].length / cps();
   return { ready, todo };
@@ -175,7 +182,7 @@ chrome.runtime.onMessage.addListener((msg) => {
       const same = key === lessonKey && msg.engine === "teacher";
       lessonKey = key;
       revokeAll(clips);
-      if (!same) { revokeAll(tclips); Object.assign(stats, { gen: 0, dur: 0, chars: 0, seen: 0 }); }
+      if (!same) { revokeAll(tclips); retried.clear(); Object.assign(stats, { gen: 0, dur: 0, chars: 0, seen: 0 }); }
       q = { engine: msg.engine || "kokoro", sentences: msg.sentences, pace: msg.pace, voice: msg.voice,
             voice2: msg.voice2 || msg.voice, speed: msg.speed, server: msg.server, freeGpu: !!msg.freeGpu };
       teacherOn = q.engine === "teacher"; misses = []; playIdx = msg.index;

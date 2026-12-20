@@ -8,7 +8,7 @@ Ollama model. Nothing leaves your computer.
   POST /tts      {text, voice, speed, engine, kind} -> audio/wav   engine: kokoro | teacher
   POST /explain  {text, mode, model}        -> {"text": "..."}   mode: explain | glossary | define
 
-The optional "teacher" engine uses Chatterbox (MIT, Resemble AI) on an NVIDIA GPU for a more expressive,
+The optional "teacher" engine uses Chatterbox Turbo (MIT, Resemble AI) on an NVIDIA GPU for a more expressive,
 explaining tone. It clones the chosen Kokoro voice, loads only when there is enough free GPU memory,
 and unloads after 5 idle minutes. Without it everything still works with Kokoro.
 """
@@ -18,6 +18,7 @@ import argparse
 import io
 import json
 import os
+import sys
 import threading
 import time
 import urllib.request
@@ -132,7 +133,7 @@ def synthesize(text: str, voice: str, speed: float) -> bytes:
         return data
 
 
-# ---------- optional "teacher" engine (Chatterbox, GPU) ----------
+# ---------- optional "teacher" engine (Chatterbox Turbo, GPU) ----------
 TEACHER_MIN_FREE_GB = 3.5
 TEACHER_IDLE_UNLOAD_S = 300
 REF_TEXT = ("Welcome back. Today we're going to look at how this works, step by step, "
@@ -142,19 +143,35 @@ _teacher_lock = threading.Lock()
 _gpu_busy = threading.Event()   # set while the local AI is answering, so the GPU is shared politely
 
 
+def _gpu_free_bytes() -> int:
+    """Free GPU memory as the driver sees it. On Windows torch.cuda.mem_get_info() over-reports (it said 2.9 GB
+    free on a full 8 GB card), which let the teacher load on top of the local AI and spill into slow shared memory."""
+    try:
+        import subprocess
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", "0"],
+                             capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        return int(out.splitlines()[0]) * 2**20
+    except Exception:
+        import torch
+        return torch.cuda.mem_get_info()[0]
+
+
 def _teacher_available() -> str:
     try:
         import torch
         if not torch.cuda.is_available():
             return "no NVIDIA GPU"
-        free, _ = torch.cuda.mem_get_info()
+        free = _gpu_free_bytes()
         if _teacher["model"] is None and free < TEACHER_MIN_FREE_GB * 2**30:
             return (f"only {free / 2**30:.1f} GB GPU memory free (needs {TEACHER_MIN_FREE_GB}); close other GPU apps, "
                     f"or allow it to unload the local AI in ⚙")
-        import chatterbox  # noqa: F401
+        from chatterbox import tts_turbo  # noqa: F401
+        if not os.path.isdir(os.path.join(_hf_home, "models--ResembleAI--chatterbox-turbo", "snapshots")):
+            return "the Teacher voice is not downloaded yet: run  python companion/server.py --get-teacher  once (about 4 GB, free)"
         return ""
     except ImportError:
-        return "Chatterbox is not installed (pip install chatterbox-tts)"
+        return "Chatterbox is not installed (pip install chatterbox-tts>=0.1.5)"
     except Exception as e:
         return f"GPU check failed: {e}"
 
@@ -171,9 +188,7 @@ def _free_gpu_from_ollama() -> list:
         return []
     _last_free[0] = time.time()
     try:
-        import torch
-        free, _ = torch.cuda.mem_get_info()
-        if free >= TEACHER_MIN_FREE_GB * 2**30:
+        if _gpu_free_bytes() >= TEACHER_MIN_FREE_GB * 2**30:
             return []
     except Exception:
         return []
@@ -189,6 +204,10 @@ def _free_gpu_from_ollama() -> list:
             done.append(name)
     except Exception:
         pass
+    for _ in range(20):   # Ollama frees memory a moment after it answers; wait so the teacher loads into real GPU memory
+        if not done or _gpu_free_bytes() >= TEACHER_MIN_FREE_GB * 2**30:
+            break
+        time.sleep(0.5)
     return done
 
 
@@ -219,16 +238,19 @@ def teacher_tts(text: str, voice: str, kind: str, free_gpu: bool = False, freed:
             if why:
                 _teacher["status"] = why
                 raise RuntimeError(why)
-            from chatterbox.tts import ChatterboxTTS
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
             _teacher["status"] = "loading"
-            _teacher["model"] = ChatterboxTTS.from_pretrained(device="cuda")
+            _teacher["model"] = ChatterboxTurboTTS.from_pretrained(device="cuda")
+            _teacher["ref"] = None
             _teacher["status"] = "ready"
         m = _teacher["model"]
         _teacher["last"] = time.time()
         expected = max(0.6, len(text) / 15.0)   # seconds at a normal speaking rate
+        if _teacher.get("ref") != ref:          # copy the voice once, not on every sentence
+            m.prepare_conditionals(ref)
+            _teacher["ref"] = ref
         for attempt in range(2):
-            wav = m.generate(text, audio_prompt_path=ref, exaggeration=0.45 if kind == "h" else 0.55,
-                             cfg_weight=0.4, temperature=0.8)
+            wav = m.generate(text, temperature=0.8)
             audio = wav.squeeze(0).cpu().numpy()
             dur = len(audio) / m.sr
             if 0.5 * expected <= dur <= 2.0 * expected:   # catches skipped or invented words
@@ -373,10 +395,19 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description="Read Along companion server")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--get-teacher", action="store_true", help="download the free Teacher voice (Chatterbox Turbo, ~4 GB) and exit")
     ap.add_argument("--no-warmup", action="store_true")
     ap.add_argument("--reset-pin", action="store_true",
                     help="forget the pinned extension; the next extension to connect gets pinned")
     args = ap.parse_args()
+    if args.get_teacher:
+        import subprocess
+        print("Downloading the Teacher voice (Chatterbox Turbo, MIT licence, ~4 GB, no account needed)...")
+        code = ("from huggingface_hub import snapshot_download; snapshot_download('ResembleAI/chatterbox-turbo', "
+                "allow_patterns=['*.safetensors', '*.json', '*.txt', '*.pt', '*.model'])")
+        rc = subprocess.run([sys.executable, "-c", code], env={**os.environ, "HF_HUB_OFFLINE": "0"}).returncode
+        print("Done. Restart the companion and pick Teacher in the widget." if rc == 0 else "Download failed.")
+        sys.exit(rc)
     global PORT
     PORT = args.port
     if args.reset_pin and PIN_FILE.exists():

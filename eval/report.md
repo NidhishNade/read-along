@@ -127,3 +127,27 @@ Do a blind A/B of Kokoro (structured) vs Teacher on an unseen lesson (data-pages
 6. Complaint 1 in your own words: was it Chrome Reading mode, or this extension? Is the remaining gap the image hotspots?
 
 If item 2 fails, tune exaggeration and cfg (try 0.65 and 0.3); don't rebuild.
+
+## v0.3: Teacher voice switched to Chatterbox Turbo (2026-12-20)
+User feedback after round 2: still sounds "the same". Tried open-source voices on the same 12-sentence Pega passage
+(details in docs/competitor-gaps.md): Kokoro pitch spread 3.83 st, old Chatterbox 4.25, **Chatterbox Turbo 5.27**,
+Qwen3-TTS VoiceDesign 4.23 (but 2.6x slower than real time on this GPU). Whisper word error 0-1.2% for all.
+Turbo (MIT, 350M) is ~2x faster than the old Teacher (0.54 vs ~1.0 s of work per s of audio).
+
+Changes and fixes found while testing:
+- Teacher engine = ChatterboxTurboTTS; the voice reference is prepared once per voice, not per sentence.
+- **Bug fixed:** on Windows `torch.cuda.mem_get_info()` reported 2.9 GB free on a full card, so the Teacher loaded
+  on top of Ollama and stayed ~3x slower (spilled to shared memory). Free memory is now read from `nvidia-smi`,
+  and after unloading Ollama the server waits until the memory is really free.
+- **Bug fixed:** a Teacher clip that failed with a non-503 error left playback stuck on "Preparing" forever.
+  It is now retried once, then that sentence is read by Kokoro.
+- `--get-teacher` downloads the model once (the server runs offline otherwise) with a clear message if missing.
+
+E2E (real Chrome, case-lifecycle lesson, 29 sentences, local AI loaded first):
+| Check | Result |
+|---|---|
+| No consent: local AI left loaded, Teacher declines with hint, Kokoro reads | PASS |
+| Consent, cold start: first audio | 56.5 s (warm model: 23 s; old Teacher: 48-54 s) |
+| Teacher sentences / Kokoro fill-ins | 39/39, 0 |
+| p95 / max unplanned silence | 16 ms / 21 ms |
+| Skip back / skip forward | 37 ms / 20 ms |

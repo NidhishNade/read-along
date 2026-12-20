@@ -13,7 +13,7 @@ read and listen at the same time. Optionally ask a **local AI** to "explain this
   (with a ▶ Try button), **Alt+click** any sentence to jump there.
 - 📖 **Word meanings:** double-click any word for its meaning *in that sentence* (local AI).
 - 💡 "Explain simply" + glossary using your local [Ollama](https://ollama.com) model.
-- 🎙 Optional **Teacher voice** (Chatterbox, NVIDIA GPU): more expressive, explaining tone.
+- 🎙 Optional **Teacher voice** (Chatterbox Turbo, MIT, NVIDIA GPU): livelier, explaining tone; free, no account.
 - 🔌 Works with no setup too: it falls back to Chrome's built-in "Google UK English" voice.
 - 🔒 Private: everything stays on `127.0.0.1`. No analytics.
 
@@ -59,14 +59,19 @@ Install [Ollama](https://ollama.com), then `ollama pull qwen2.5:7b-instruct`. Ch
 extension's **Options** page. This also powers **word meanings** (the first answer takes ~10 s while the
 model loads, then about 1 s).
 
-### 4. (Optional) Teacher voice: needs an NVIDIA GPU
-In the same Python environment: `pip install chatterbox-tts`, then pick **Teacher** in the widget's ⚙.
-It copies the Kokoro voice you chose, so the accent stays the same, but speaks with more expression.
-- It **prepares ahead, then plays**. Most GPUs make it at about real-time speed, so the widget shows
-  "Preparing… starts in about N s" (about 50 s on an 8 GB laptop GPU the first time; a lesson you have
-  already heard starts at once).
-- It needs ~3.5 GB free GPU memory. While it is in use, the companion asks Ollama to unload its model
-  (it reloads by itself for the next Explain or word meaning).
+### 4. (Optional) Teacher voice: needs an NVIDIA GPU (about 3.5 GB free)
+In the same Python environment:
+```
+pip install "chatterbox-tts>=0.1.5"
+python companion/server.py --get-teacher     # one-time download, ~4 GB, free, no account
+```
+Restart the companion, then pick **Teacher** in the widget's ⚙. It copies the Kokoro voice you chose, so the
+accent stays the same, but speaks with more expression.
+- It **prepares a little, then plays**: about 25 s the first time on an 8 GB laptop GPU (up to about a minute if
+  it has to make room first). A lesson you have already heard starts at once.
+- If your local AI (Ollama) is using the GPU, the Teacher voice won't fit next to it. Turn on
+  **"Teacher may unload the local AI"** in ⚙ to let it unload Ollama while you listen (Ollama reloads by
+  itself for the next Explain or word meaning). Without that, it tells you why and Kokoro reads instead.
 - If it can't keep up, it switches to Kokoro on its own and tells you.
 
 ## How to use
