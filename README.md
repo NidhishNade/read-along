@@ -7,8 +7,13 @@ read and listen at the same time. Optionally ask a **local AI** to "explain this
 - 🗣 Natural open-source voices: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0),
   running on **your** computer, so there are no accounts, no API keys and no cost.
 - 🟨 Sentence highlighting that never alters the page (CSS Custom Highlight API).
-- ⏯ Floating player: previous / pause / next / stop, **Alt+click** any sentence to jump there.
+- 🧑‍🏫 Reads like a teacher: pauses before new sections, headings and notes in a second voice,
+  "Step 2." for numbered steps, "Note." for callouts.
+- 🎛 Floating widget you can drag anywhere: play/pause, skip line, next/previous section, speed, voice
+  (with a ▶ Try button), **Alt+click** any sentence to jump there.
+- 📖 **Word meanings:** double-click any word for its meaning *in that sentence* (local AI).
 - 💡 "Explain simply" + glossary using your local [Ollama](https://ollama.com) model.
+- 🎙 Optional **Teacher voice** (Chatterbox, NVIDIA GPU): more expressive, explaining tone.
 - 🔌 Works with no setup too: it falls back to Chrome's built-in "Google UK English" voice.
 - 🔒 Private: everything stays on `127.0.0.1`. No analytics.
 
@@ -18,7 +23,7 @@ read and listen at the same time. Optionally ask a **local AI** to "explain this
 1. Download or clone this repository.
 2. Open `chrome://extensions`, switch on **Developer mode** (top right).
 3. Click **Load unpacked** and choose the `extension/` folder.
-4. Pin 🔊 Read Along to the toolbar.
+4. Pin 🔊 Read Along to the toolbar. Clicking it opens the floating widget on the page.
 
 You can now read pages with Chrome's built-in voice. For the much nicer Kokoro voice, continue to step 2.
 
@@ -47,20 +52,35 @@ python3.12 -m venv .venv
 Or run `./start.sh`, which does the same.
 
 The first run downloads the voice model (~330 MB). When you see
-`Read Along companion ready on http://127.0.0.1:8765`, the popup's light turns green.
+`Read Along companion ready on http://127.0.0.1:8765`, the widget's light turns green.
 
 ### 3. (Optional) Local AI "Explain simply"
 Install [Ollama](https://ollama.com), then `ollama pull qwen2.5:7b-instruct`. Change the model in the
-extension's **Options** page.
+extension's **Options** page. This also powers **word meanings** (the first answer takes ~10 s while the
+model loads, then about 1 s).
+
+### 4. (Optional) Teacher voice: needs an NVIDIA GPU
+In the same Python environment: `pip install chatterbox-tts`, then pick **Teacher** in the widget's ⚙.
+It copies the Kokoro voice you chose, so the accent stays the same, but speaks with more expression.
+- It **prepares ahead, then plays**. Most GPUs make it at about real-time speed, so the widget shows
+  "Preparing… starts in about N s" (about 50 s on an 8 GB laptop GPU the first time; a lesson you have
+  already heard starts at once).
+- It needs ~3.5 GB free GPU memory. While it is in use, the companion asks Ollama to unload its model
+  (it reloads by itself for the next Explain or word meaning).
+- If it can't keep up, it switches to Kokoro on its own and tells you.
 
 ## How to use
 | Action | How |
 |---|---|
-| Read the page (or your selection) | Toolbar popup → **Read page / selection**, or **Alt+Shift+R** |
-| Read from where you are | Popup → **From top of screen**, or right-click → *Read aloud: from top of screen* |
-| Pause / resume | **Alt+Shift+R** or ⏸ in the floating player |
+| Open the widget | Click the 🔊 toolbar icon. Drag it by its title bar; double-click the title bar to reset |
+| Read the page (or your selection) | ▶ in the widget, or **Alt+Shift+R** |
+| Read from where you are | **From here** in the widget, or right-click → *Read aloud: from top of screen* |
+| Skip a line / a section | ↶ ↷ (line) and ⏮ ⏭ (section) in the widget, or click the progress bar |
+| Pause / resume | **Alt+Shift+R** or ▶/⏸ in the widget |
 | Jump to a sentence | **Alt+click** it |
-| Explain a paragraph | 💡 in the player, or select text → right-click → *Explain simply (local AI)* |
+| Meaning of a word | **Double-click** it (or switch on *Click any word for its meaning* in ⚙) |
+| Explain a paragraph | 💡 **Explain** in the widget, or select text → right-click → *Explain simply (local AI)* |
+| Change voice / speed | ⚙ in the widget (**▶ Try** plays a sample) |
 | PDFs | Select text in the PDF → right-click → *Read aloud: selection* (no highlight in Chrome's PDF viewer) |
 
 ### Voices
@@ -86,7 +106,7 @@ See [`eval/report.md`](eval/report.md) for measured clarity scores.
   `~/.read-along/pinned_extension`, and every other extension is refused from then on.
   If you reinstall the extension from a different folder (its ID changes), run
   `python companion/server.py --reset-pin`. To pin a fixed ID yourself, set `READALONG_EXTENSION_ID`.
-- The floating player uses a *closed* shadow root, so the page's own scripts can't read or press it.
+- The floating widget uses a *closed* shadow root, so the page's own scripts can't read or press it.
 - Nothing is sent to the cloud: the text goes only to the companion and Ollama on your own PC.
 
 ## Roadmap

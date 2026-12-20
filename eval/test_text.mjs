@@ -22,10 +22,19 @@ eq("normalise abbreviations", T.normalizeForSpeech("Use stages e.g. Create, Revi
   "Use stages for example, Create, Review, et cetera and SLAs, that is, goals and deadlines.");
 eq("normalise url/percent/arrow", T.normalizeForSpeech("See https://academy.pega.com/x — 95% done -> next"),
   "See (link) — 95 percent done then next");
+eq("plus sign spoken", T.normalizeForSpeech("Click the + icons. Use A + B, but keep C++ and +44."), "Click the plus icons. Use A plus B, but keep C++ and +44.");
 eq("ensureEndPunct heading", T.ensureEndPunct("Case Life Cycle"), "Case Life Cycle.");
 const long = "This sentence is long, " + "and it keeps going with more words, ".repeat(10) + "until it ends.";
 eq("long sentence split ≤ 260", T.splitSentences(long).every((s) => s.length <= 260), true);
 eq("short fragment merged", T.splitSentences("Note. A process has steps."), ["Note. A process has steps."]);
+
+const plan = T.pacing([
+  { k: "h", lvl: 2, grp: 0 }, { k: "p", grp: 1 }, { k: "p", grp: 1 }, { k: "li", grp: 2 }, { k: "li", grp: 3 },
+  { k: "note", grp: 4 }, { k: "h", lvl: 3, grp: 5 }, { k: "p", grp: 6 },
+]);
+eq("pacing gaps", plan.map((p) => p.g), [0, 350, 150, 500, 300, 450, 700, 350]);
+eq("pacing heading slower + partner voice", [plan[0].r, plan[0].alt, plan[1].r, plan[1].alt, plan[5].alt], [0.92, true, 1, false, true]);
+eq("partner voices", ["bf_emma", "bm_george", "af_heart", "am_michael"].map(T.partnerVoice), ["bm_george", "bf_emma", "am_michael", "af_heart"]);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

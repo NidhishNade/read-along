@@ -10,7 +10,7 @@
     "[aria-hidden='true'],[hidden],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary']," +
     "[role='dialog'],form,.ra-host";
   // Site furniture that isn't learning content (feedback widgets, help links, version banners).
-  const BOILER = /^(did you find this (content|page|article) helpful|was this (page|article) helpful|yes\.?$|no\.?$|get help\.?$|suggest an edit|want to help us improve|\d+ ?(%|percent) found this|verify the version tags|skip to main content|share this|print\.?$)/i;
+  const BOILER = /^(did you find this (content|page|article) helpful|was this (page|article) helpful|yes\.?$|no\.?$|get help\.?$|suggest an edit|want to help us improve|\d+ ?(%|percent) found this|verify the version tags|skip to main content|share this|print\.?$|this (topic|module) is available in the following)/i;
   let items = [];   // { range, spoken, para }
   let current = -1;
 
@@ -72,15 +72,56 @@
     return { text, map };
   }
 
+  // ---------- page structure (so the voice can pause and announce like a teacher) ----------
+  const NOTE_RE = /(^|[\s_-])(note|tip|callout|important|warning|caution|alert|admonition|info-?box|hint)([\s_-]|$)/i;
+  const LABEL = { tip: "Tip.", hint: "Tip.", important: "Important.", warning: "Important.", caution: "Important." };
+  function kindOf(block, root) {
+    const h = block.closest("h1,h2,h3,h4,h5,h6,[role='heading']");
+    if (h && root.contains(h)) {
+      const lvl = /^H\d$/.test(h.tagName) ? +h.tagName[1] : +(h.getAttribute("aria-level") || 2);
+      return { k: "h", lvl };
+    }
+    for (let el = block, n = 0; el && el !== root && n < 6; el = el.parentElement, n++) {
+      const cls = (typeof el.className === "string" ? el.className : "") + " " + (el.getAttribute("role") || "");
+      const m = el.tagName === "BLOCKQUOTE" ? [, , "note"] : cls.match(NOTE_RE);
+      if (m || el.getAttribute("role") === "note") return { k: "note", label: LABEL[(m && m[2] || "").toLowerCase()] || "Note." };
+    }
+    const li = block.closest("li");
+    if (li && root.contains(li)) {
+      const ordered = li.parentElement && li.parentElement.tagName === "OL";
+      const pos = ordered ? [...li.parentElement.children].filter((c) => c.tagName === "LI").indexOf(li) + 1 : 0;
+      return { k: "li", pos };
+    }
+    if (block.closest("td,th")) return { k: "cell" };
+    return { k: "p" };
+  }
+  // Collapsed accordions / closed tabs we can't read without changing the page.
+  function collapsedCount(root) {
+    let n = root.querySelectorAll("details:not([open])").length;
+    for (const b of root.querySelectorAll("[aria-expanded='false'][aria-controls]")) {
+      if (b.closest("nav,header,footer,[role='menu'],[role='menubar'],[role='navigation']") || b.hasAttribute("aria-haspopup")) continue;
+      const panel = document.getElementById(b.getAttribute("aria-controls"));
+      if (panel && root.contains(panel) && panel.textContent.trim().length > 40) n++;   // a hidden part with real text
+    }
+    return n;
+  }
+
   function buildItems() {
     const list = [];
-    for (const g of groups(pickRoot())) {
+    const root = pickRoot();
+    let grp = 0;
+    for (const g of groups(root)) {
       const { text, map } = indexText(g.nodes);
       if (!/[A-Za-z0-9]/.test(text) || BOILER.test(text.trim())) continue;
-      let cursor = 0;
+      const kind = kindOf(g.block, root);
+      grp++;
+      let cursor = 0, first = true;
       for (const s of T.splitSentences(text)) {
-        const spoken = T.ensureEndPunct(T.normalizeForSpeech(s));
+        let spoken = T.ensureEndPunct(T.normalizeForSpeech(s));
         if (!/[A-Za-z0-9]/.test(spoken)) continue;
+        if (first && kind.k === "li" && kind.pos) spoken = `Step ${kind.pos}. ${spoken}`;
+        if (first && kind.k === "note" && !/^(note|tip|important|warning|caution|remember|hint)\b/i.test(spoken)) spoken = `${kind.label} ${spoken}`;
+        first = false;
         let range = null;
         const at = text.indexOf(s, cursor);
         if (at >= 0) {
@@ -90,9 +131,10 @@
           range.setStart(a.node, a.offset);
           range.setEnd(b.node, b.offset + 1);
         }
-        list.push({ range, spoken, para: text.trim() });
+        list.push({ range, spoken, para: text.trim(), k: kind.k, lvl: kind.lvl, grp });
       }
     }
+    list.collapsed = collapsedCount(root);
     return list;
   }
 
@@ -121,7 +163,13 @@
     }
     items = all;
     showBar();
-    return { sentences: items.map((it) => it.spoken), startIndex };
+    if (mode === "page" && all.collapsed > 0)
+      notice(`This lesson has ${all.collapsed} collapsed part${all.collapsed > 1 ? "s" : ""}. Open them first if you want them read too.`);
+    return {
+      sentences: items.map((it) => it.spoken), startIndex, kinds: items.map((it) => it.k + (it.lvl || "")),
+      collapsed: all.collapsed || 0,
+      pace: T.pacing(items.map((it) => ({ k: it.k, lvl: it.lvl, grp: it.grp }))),
+    };
   }
 
   // ---------- highlight ----------
@@ -160,79 +208,351 @@
     if (i >= 0) { e.preventDefault(); e.stopPropagation(); chrome.runtime.sendMessage({ type: "control", action: "jump", index: i }); }
   }, true);
 
-  // ---------- floating player (shadow DOM so page CSS can't break it) ----------
-  let host = null, $ = null;
+  // ---------- floating widget (closed shadow DOM: page CSS can't break it, page scripts can't read it) ----------
+  let host = null, $ = null, sh = null;
+  let active = false, playing = false, total = 0, minimised = false;
+  const KV = T.KOKORO_VOICES;
+  const CSS_W = `
+    :host{all:initial}
+    *{box-sizing:border-box}
+    .card{position:fixed;width:330px;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#e5e7eb;
+      background:rgba(17,24,39,.94);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.08);border-radius:18px;
+      box-shadow:0 12px 40px rgba(0,0,0,.35);overflow:hidden;user-select:none}
+    .head{display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:grab;background:rgba(255,255,255,.03)}
+    .head:active{cursor:grabbing}
+    .grip{opacity:.45;letter-spacing:-2px}
+    .title{font-weight:650;color:#fff;flex:1}
+    .dot{width:8px;height:8px;border-radius:50%;background:#6b7280}
+    .dot.ok{background:#22c55e}.dot.bad{background:#ef4444}
+    .ib{all:unset;cursor:pointer;width:26px;height:26px;display:grid;place-items:center;border-radius:8px;color:#d1d5db;font-size:14px}
+    .ib:hover{background:rgba(255,255,255,.08)} .ib:focus-visible{outline:2px solid #ffd43b}
+    .body{padding:4px 14px 14px;display:grid;gap:10px}
+    .now{min-height:36px;color:#cbd5e1;font-size:12.5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .bar{height:4px;background:rgba(255,255,255,.1);border-radius:4px;overflow:hidden;cursor:pointer}
+    .fill{height:100%;width:0;background:linear-gradient(90deg,#ffd43b,#fb923c);transition:width .25s}
+    .meta{display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;font-variant-numeric:tabular-nums}
+    .ctl{display:flex;justify-content:center;align-items:center;gap:6px}
+    .cb{all:unset;cursor:pointer;width:36px;height:36px;display:grid;place-items:center;border-radius:12px;font-size:15px;color:#e5e7eb}
+    .cb:hover{background:rgba(255,255,255,.08)} .cb:focus-visible,.play:focus-visible{outline:2px solid #ffd43b}
+    .play{all:unset;cursor:pointer;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-size:19px;
+      background:#ffd43b;color:#111;box-shadow:0 4px 14px rgba(255,212,59,.35)}
+    .play:hover{filter:brightness(1.05)}
+    .row{display:flex;gap:6px;align-items:center}
+    select{all:unset;flex:1;min-width:0;background:rgba(255,255,255,.07);border-radius:9px;padding:6px 9px;font-size:12px;cursor:pointer;color:#e5e7eb}
+    select option{background:#1f2937;color:#e5e7eb}
+    .chips{display:flex;gap:4px}
+    .chip{all:unset;cursor:pointer;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,.07);font-size:11.5px;font-variant-numeric:tabular-nums}
+    .chip.on{background:#ffd43b;color:#111;font-weight:600}
+    .tg{display:flex;align-items:center;gap:7px;font-size:12px;color:#cbd5e1;cursor:pointer}
+    .tg input{accent-color:#ffd43b}
+    .pill{all:unset;cursor:pointer;padding:5px 10px;border-radius:9px;background:rgba(255,255,255,.07);font-size:12px}
+    .pill:hover{background:rgba(255,255,255,.13)}
+    .more{display:grid;gap:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.07)}
+    .more[hidden]{display:none}
+    .hint{font-size:11px;color:#9ca3af}
+    .min .body{display:none}
+    .min{width:auto}
+    .mini{display:none}
+    .min .mini{display:flex}
+    .min .full{display:none}
+    .panel,.note,.bubble{position:fixed;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;border-radius:14px;
+      box-shadow:0 10px 32px rgba(0,0,0,.28);display:none}
+    .panel{width:360px;max-height:300px;overflow:auto;background:#fff;color:#111;padding:12px 14px;white-space:pre-wrap}
+    .panel .pr{display:flex;gap:8px;margin-top:10px}
+    .panel button,.bubble button{all:unset;cursor:pointer;padding:5px 10px;border-radius:8px;background:#1f2937;color:#fff;font-size:12.5px}
+    .note{max-width:330px;background:#fff7d6;color:#5c4400;padding:8px 11px;font-size:12px}
+    .bubble{max-width:320px;background:#fff;color:#111;padding:10px 12px;border:1px solid #e5e7eb;z-index:2}
+    .bubble b{font-size:15px}
+    .bubble .m{margin:4px 0 8px;white-space:pre-wrap}
+    .bubble .br{display:flex;gap:6px}`;
+
   function showBar() {
     if (host) { host.style.display = ""; return; }
     host = document.createElement("div");
     host.className = "ra-host";
-    host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483647;";
-    // "closed": page scripts get host.shadowRoot === null, so they can't read or click the bar.
-    const sh = host.attachShadow({ mode: "closed" });
-    sh.innerHTML = `
-      <style>
-        .bar{font:13px/1.3 system-ui,sans-serif;background:#1f2937;color:#fff;border-radius:14px;padding:8px 10px;
-             box-shadow:0 6px 24px rgba(0,0,0,.25);display:flex;gap:6px;align-items:center}
-        button{all:unset;cursor:pointer;width:30px;height:30px;display:grid;place-items:center;border-radius:8px;font-size:15px}
-        button:hover{background:#374151} button:focus-visible{outline:2px solid #ffd43b}
-        .st{min-width:56px;text-align:center;opacity:.85;font-variant-numeric:tabular-nums}
-        .panel{display:none;margin-top:8px;max-width:380px;max-height:280px;overflow:auto;background:#fff;color:#111;
-               border-radius:12px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.25);font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap}
-        .panel .row{display:flex;gap:8px;margin-top:8px}
-        .panel button{width:auto;height:auto;padding:5px 10px;background:#1f2937;color:#fff;font-size:13px}
-        .note{display:none;margin-top:6px;max-width:380px;background:#fff7d6;color:#5c4400;border-radius:10px;padding:8px 10px;font:12px/1.4 system-ui}
-      </style>
-      <div class="bar" role="toolbar" aria-label="Read Along player">
-        <button data-a="prev" title="Previous sentence" aria-label="Previous sentence">⏮</button>
-        <button data-a="toggle" title="Pause / resume (Alt+Shift+R)" aria-label="Pause or resume">⏸</button>
-        <button data-a="next" title="Next sentence" aria-label="Next sentence">⏭</button>
-        <span class="st">…</span>
-        <button data-a="explain" title="Explain this paragraph simply (local AI)" aria-label="Explain paragraph">💡</button>
-        <button data-a="stop" title="Stop" aria-label="Stop">⏹</button>
+    host.style.cssText = "position:fixed;inset:0 auto auto 0;width:0;height:0;z-index:2147483647;";
+    // "closed": page scripts get host.shadowRoot === null, so they can't read or click the widget.
+    sh = host.attachShadow({ mode: "closed" });
+    sh.innerHTML = `<style>${CSS_W}</style>
+      <div class="card" role="region" aria-label="Read Along player">
+        <div class="head" title="Drag to move">
+          <span class="grip">⋮⋮</span><span class="title">Read Along</span>
+          <span class="mini"><button class="ib" data-a="toggle" aria-label="Play or pause">▶</button></span>
+          <span class="dot" title="checking voice server…"></span>
+          <button class="ib" data-a="min" title="Minimise" aria-label="Minimise">–</button>
+          <button class="ib" data-a="close" title="Close (stops reading)" aria-label="Close">✕</button>
+        </div>
+        <div class="body">
+          <div class="now">Press play to read this page, or select text first to read just that.</div>
+          <div class="bar" title="Click to jump"><div class="fill"></div></div>
+          <div class="meta"><span class="pos">ready</span><span class="eng"></span></div>
+          <div class="ctl">
+            <button class="cb" data-a="prevSec" title="Previous section" aria-label="Previous section">⏮</button>
+            <button class="cb" data-a="prev" title="Previous line" aria-label="Previous line">↶</button>
+            <button class="play" data-a="toggle" title="Play / pause (Alt+Shift+R)" aria-label="Play or pause">▶</button>
+            <button class="cb" data-a="next" title="Skip line" aria-label="Skip line">↷</button>
+            <button class="cb" data-a="nextSec" title="Next section" aria-label="Next section">⏭</button>
+          </div>
+          <div class="row">
+            <button class="pill" data-a="screen" title="Start from the top of what you can see">From here</button>
+            <button class="pill" data-a="explain" title="Explain the current paragraph simply (local AI)">💡 Explain</button>
+            <button class="pill" data-a="stop" title="Stop">⏹ Stop</button>
+            <button class="ib" data-a="more" title="Voice & settings" aria-label="Settings" style="margin-left:auto">⚙</button>
+          </div>
+          <div class="more" hidden>
+            <div class="row"><select class="engine" aria-label="Voice engine">
+              <option value="kokoro">Kokoro (natural, local)</option>
+              <option value="teacher">Teacher (expressive, GPU)</option>
+              <option value="chrome">Chrome built-in</option></select></div>
+            <div class="row"><select class="voice" aria-label="Voice"></select>
+              <button class="pill" data-a="preview" title="Hear this voice">▶ Try</button></div>
+            <div class="row"><span class="hint" style="min-width:42px">Speed</span><div class="chips">
+              ${[0.9, 1, 1.05, 1.15, 1.3].map((v) => `<button class="chip" data-speed="${v}">×${v}</button>`).join("")}</div></div>
+            <label class="tg"><input type="checkbox" class="partner"> Second voice for headings &amp; notes</label>
+            <label class="tg"><input type="checkbox" class="tap"> Click any word for its meaning</label>
+            <label class="tg gpu"><input type="checkbox" class="freegpu"> Teacher may unload the local AI from the GPU when memory is short</label>
+            <div class="hint">Double-click a word for its meaning · Alt+click a sentence to jump there.</div>
+          </div>
+        </div>
       </div>
       <div class="note"></div>
       <div class="panel" aria-live="polite"><div class="txt"></div>
-        <div class="row"><button data-a="listen">🔊 Listen</button><button data-a="close">Close</button></div></div>`;
-    $ = (s) => sh.querySelector(s);
-    sh.addEventListener("click", (e) => {
-      const a = e.target.closest("button") && e.target.closest("button").dataset.a;
-      if (!a) return;
-      if (a === "explain") return explainCurrent();
-      if (a === "close") return ($(".panel").style.display = "none");
-      if (a === "listen") return chrome.runtime.sendMessage({ type: "speakText", text: $(".txt").textContent });
-      chrome.runtime.sendMessage({ type: "control", action: a });
+        <div class="pr"><button data-a="listen">🔊 Listen</button><button data-a="closePanel">Close</button></div></div>
+      <div class="bubble" role="dialog" aria-label="Word meaning"><b class="w"></b><div class="m"></div>
+        <div class="br"><button data-a="sayWord">🔊 Hear it</button><button data-a="closeBubble">Close</button></div></div>`;
+    $ = (q) => sh.querySelector(q);
+    sh.addEventListener("click", onWidgetClick);
+    $(".bar").addEventListener("click", (e) => {
+      if (!active || !total) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      jump(Math.floor(((e.clientX - r.left) / r.width) * total));
     });
+    setupDrag();
+    setupSettings();
     document.documentElement.appendChild(host);
+    placeCard();
+    chrome.runtime.sendMessage({ type: "health" }).then((h) => {
+      const d = $(".dot");
+      d.className = "dot " + (h && h.ok ? "ok" : "bad");
+      d.title = h && h.ok ? "voice server on" + (h.ollama ? " · local AI on" : " · local AI off") :
+        "voice server off — Chrome's built-in voice will be used (see README, step 2)";
+    }).catch(() => {});
   }
-  const setStatus = (t) => { if ($) $(".st").textContent = t; };
-  const setPlaying = (p) => { if ($) $("[data-a=toggle]").textContent = p ? "⏸" : "▶"; };
+
+  // ----- position & dragging (remembered across pages) -----
+  let pos = null;
+  function placeCard() {
+    const c = $(".card"), w = c.offsetWidth || 330, h = c.offsetHeight || 200;
+    const x = pos ? pos.x : innerWidth - w - 20, y = pos ? pos.y : innerHeight - h - 20;
+    c.style.left = Math.max(6, Math.min(x, innerWidth - w - 6)) + "px";
+    c.style.top = Math.max(6, Math.min(y, innerHeight - h - 6)) + "px";
+  }
+  chrome.storage.local.get("widgetPos").then((r) => { pos = r.widgetPos || null; if (host) placeCard(); });
+  addEventListener("resize", () => host && placeCard());
+  function setupDrag() {
+    const head = $(".head"), c = $(".card");
+    let sx, sy, ox, oy, moving = false;
+    head.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      moving = true; head.setPointerCapture(e.pointerId);
+      sx = e.clientX; sy = e.clientY; ox = c.offsetLeft; oy = c.offsetTop;
+    });
+    head.addEventListener("pointermove", (e) => {
+      if (!moving) return;
+      pos = { x: ox + e.clientX - sx, y: oy + e.clientY - sy };
+      placeCard();
+    });
+    head.addEventListener("pointerup", () => {
+      if (!moving) return;
+      moving = false;
+      pos = { x: c.offsetLeft, y: c.offsetTop };
+      chrome.storage.local.set({ widgetPos: pos });
+    });
+    head.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) { pos = null; chrome.storage.local.remove("widgetPos"); placeCard(); } });
+  }
+
+  // ----- settings inside the widget (same storage as the popup) -----
+  let S = {};
+  async function setupSettings() {
+    S = { engine: "kokoro", voice: "bf_emma", speed: 1.05, partner: true, chromeVoice: "", tapMeaning: false, freeGpu: false,
+      ...(await chrome.storage.sync.get(null)) };
+    $(".freegpu").checked = S.freeGpu;
+    $(".freegpu").onchange = () => { S.freeGpu = $(".freegpu").checked; chrome.storage.sync.set({ freeGpu: S.freeGpu }); };
+    $(".engine").value = S.engine;
+    $(".partner").checked = S.partner;
+    $(".tap").checked = S.tapMeaning;
+    await fillVoices();
+    markSpeed();
+    $(".engine").onchange = async () => { S.engine = $(".engine").value; await chrome.storage.sync.set({ engine: S.engine }); fillVoices(); showEngine(); };
+    $(".voice").onchange = () => {
+      const k = S.engine === "chrome" ? "chromeVoice" : "voice";
+      S[k] = $(".voice").value; chrome.storage.sync.set({ [k]: S[k] });
+    };
+    $(".partner").onchange = () => chrome.storage.sync.set({ partner: $(".partner").checked });
+    $(".tap").onchange = () => { S.tapMeaning = $(".tap").checked; chrome.storage.sync.set({ tapMeaning: S.tapMeaning }); };
+    showEngine();
+  }
+  async function fillVoices() {
+    const sel = $(".voice"); sel.textContent = "";
+    if (S.engine === "chrome") {
+      sel.add(new Option("Automatic (best UK English)", ""));
+      const vs = (await chrome.runtime.sendMessage({ type: "chromeVoices" })) || [];
+      for (const v of vs) sel.add(new Option(`${v.voiceName} (${v.lang})`, v.voiceName));
+      sel.value = S.chromeVoice || "";
+    } else {
+      for (const [id, label] of KV) sel.add(new Option(label, id));
+      sel.value = S.voice;
+    }
+  }
+  function showEngine() {
+    $(".partner").closest("label").style.display = S.engine === "chrome" ? "none" : "";
+    $(".gpu").style.display = S.engine === "teacher" ? "" : "none";
+    $(".eng").textContent = { kokoro: "Kokoro", teacher: "Teacher voice", chrome: "Chrome voice" }[S.engine] || "";
+  }
+  function markSpeed() {
+    for (const b of sh.querySelectorAll(".chip")) b.classList.toggle("on", Math.abs(+b.dataset.speed - S.speed) < 0.001);
+  }
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== "sync" || !host) return;
+    for (const k in ch) S[k] = ch[k].newValue;
+    if (ch.speed) markSpeed();
+    if (ch.engine) { $(".engine").value = S.engine; fillVoices(); showEngine(); }
+  });
+
+  // ----- buttons -----
+  const send = (m) => chrome.runtime.sendMessage(m).catch(() => {});
+  const jump = (i) => send({ type: "control", action: "jump", index: Math.max(0, Math.min(i, total - 1)) });
+  function sectionStarts() {
+    const out = [];
+    items.forEach((it, i) => { if (it.k === "h" && (!i || items[i - 1].grp !== it.grp)) out.push(i); });
+    return out;
+  }
+  function onWidgetClick(e) {
+    const chip = e.target.closest(".chip");
+    if (chip) { S.speed = +chip.dataset.speed; markSpeed(); chrome.storage.sync.set({ speed: S.speed }); return; }
+    const b = e.target.closest("button"); const a = b && b.dataset.a;
+    if (!a) return;
+    switch (a) {
+      case "toggle": return active ? send({ type: "control", action: "toggle" }) : send({ type: "start", mode: "auto" });
+      case "screen": return send({ type: "start", mode: "screen" });
+      case "prev": case "next": return active && send({ type: "control", action: a });
+      case "nextSec": { const n = sectionStarts().find((i) => i > current); return active && n != null && jump(n); }
+      case "prevSec": {
+        const s = sectionStarts().filter((i) => i < current);
+        const at = s.length ? s[s.length - 1] : 0;
+        return active && jump(current - at <= 1 && s.length > 1 ? s[s.length - 2] : at);
+      }
+      case "stop": return send({ type: "control", action: "stop" });
+      case "close": send({ type: "control", action: "stop" }); hideBubble(); $(".panel").style.display = "none"; host.style.display = "none"; return;
+      case "min": minimised = !minimised; $(".card").classList.toggle("min", minimised); b.textContent = minimised ? "▢" : "–"; return placeCard();
+      case "more": { const m = $(".more"); m.hidden = !m.hidden; return placeCard(); }
+      case "preview": return send({ type: "preview" });
+      case "explain": return explainCurrent();
+      case "closePanel": $(".panel").style.display = "none"; return;
+      case "listen": return send({ type: "speakText", text: $(".txt").textContent });
+      case "sayWord": return send({ type: "speakText", text: lastWord + ". " + $(".bubble .m").textContent });
+      case "closeBubble": return hideBubble();
+    }
+  }
+  const setStatus = (t) => { if ($) $(".pos").textContent = t; };
+  function setPlaying(p) {
+    playing = p;
+    if (!$) return;
+    for (const b of sh.querySelectorAll("[data-a=toggle]")) b.textContent = p ? "⏸" : "▶";
+  }
+  function setNow(i, n, text) {
+    if (!$) return;
+    total = n;
+    $(".fill").style.width = n ? ((i + 1) / n) * 100 + "%" : "0";
+    setStatus(n ? `${i + 1} / ${n}` : "ready");
+    const t = text !== undefined ? text : items[i] && items[i].spoken;
+    if (t) $(".now").textContent = t;
+  }
+  // Floating panels sit beside the card, inside the viewport.
+  function besideCard(el, w) {
+    const c = $(".card").getBoundingClientRect();
+    el.style.left = Math.max(8, Math.min(c.left, innerWidth - w - 8)) + "px";
+    const below = c.bottom + 8, h = el.offsetHeight || 120;
+    el.style.top = (below + h < innerHeight ? below : Math.max(8, c.top - h - 8)) + "px";
+  }
   function notice(text) {
-    showBar(); const n = $(".note"); n.textContent = text; n.style.display = "block";
+    showBar(); const n = $(".note"); n.textContent = text; n.style.display = "block"; besideCard(n, 330);
     setTimeout(() => (n.style.display = "none"), 7000);
   }
   function panel(text) {
-    showBar(); $(".txt").textContent = text; $(".panel").style.display = "block";
+    showBar(); $(".txt").textContent = text; const p = $(".panel"); p.style.display = "block"; besideCard(p, 360);
   }
   async function explainCurrent() {
     const it = items[current] || items[0];
-    if (!it) return;
-    chrome.runtime.sendMessage({ type: "control", action: "pause" });
+    if (!it) return panel("Start reading first, then press Explain on the part you want explained.");
+    send({ type: "control", action: "pause" });
     panel("Thinking on your computer (local AI)… the first answer can take about 30 seconds.");
     const res = await chrome.runtime.sendMessage({ type: "explain", text: it.para });
     panel(res && res.text ? res.text : "⚠ " + ((res && res.error) || "No answer"));
   }
 
+  // ---------- word meanings: double-click a word (or single click when "Click any word" is on) ----------
+  let lastWord = "";
+  function hideBubble() { if ($) $(".bubble").style.display = "none"; }
+  function contextFor(node) {
+    const it = items.find((x) => { try { return x.range && x.range.intersectsNode(node); } catch (_) { return false; } });
+    if (it) return it.spoken;
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    return ((el && el.closest("p,li,td,h1,h2,h3,h4,dd,div")) || el || document.body).innerText.slice(0, 400);
+  }
+  async function define(word, node, rect) {
+    showBar();
+    lastWord = word;
+    const b = $(".bubble");
+    $(".bubble .w").textContent = word;
+    $(".bubble .m").textContent = "Looking it up on your computer (local AI)…";
+    b.style.display = "block";
+    const w = Math.min(320, innerWidth - 16), h = b.offsetHeight || 110;
+    b.style.left = Math.max(8, Math.min(rect.left, innerWidth - w - 8)) + "px";
+    b.style.top = (rect.bottom + 8 + h < innerHeight ? rect.bottom + 8 : Math.max(8, rect.top - h - 8)) + "px";
+    const res = await chrome.runtime.sendMessage({ type: "define", word, context: contextFor(node) }).catch((e) => ({ error: String(e) }));
+    if (lastWord !== word) return;
+    $(".bubble .m").textContent = res && res.text ? res.text : "⚠ " + ((res && res.error) || "No answer");
+  }
+  function fromHost(e) { return host && e.composedPath().includes(host); }
+  document.addEventListener("dblclick", (e) => {
+    if (fromHost(e) || !host || host.style.display === "none") return;
+    const sel = getSelection();
+    const w = sel && T.wordAt(sel.toString().trim(), 0);
+    if (!w || sel.rangeCount === 0 || sel.toString().trim().length > 40) return;
+    define(w, sel.anchorNode, sel.getRangeAt(0).getBoundingClientRect());
+  });
+  document.addEventListener("click", (e) => {
+    if (fromHost(e) || !host) return;
+    if ($ && $(".bubble").style.display === "block" && !e.altKey) hideBubble();
+    if (!S.tapMeaning || e.altKey || host.style.display === "none") return;
+    if (e.target.closest("a,button,input,select,textarea,label,[contenteditable],[role=button]")) return;
+    if (getSelection() && !getSelection().isCollapsed) return;
+    const p = document.caretPositionFromPoint && document.caretPositionFromPoint(e.clientX, e.clientY);
+    if (!p || !p.offsetNode || p.offsetNode.nodeType !== 3) return;
+    const w = T.wordAt(p.offsetNode.nodeValue, p.offset);
+    if (!w) return;
+    const r = document.createRange(); r.setStart(p.offsetNode, p.offset); r.collapse(true);
+    const rect = r.getBoundingClientRect();
+    define(w, p.offsetNode, { left: rect.left, top: rect.top, bottom: rect.bottom || rect.top + 16 });
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideBubble(); });
+
   function stopped() {
-    clearHighlight(); items = []; current = -1;
-    if (host) { $(".panel").style.display === "block" ? setStatus("done") : (host.style.display = "none"); }
-    setPlaying(true);
+    clearHighlight(); items = []; current = -1; active = false; total = 0;
+    if (host) { setPlaying(false); setStatus("finished"); $(".fill").style.width = "0"; }
   }
 
   chrome.runtime.onMessage.addListener((msg, _s, reply) => {
     switch (msg.type) {
       case "collect": reply(collect(msg.mode)); return;
-      case "highlight": highlight(msg.index, msg.total); setPlaying(true); break;
-      case "progress": showBar(); setStatus(`${msg.index + 1} / ${msg.total}`); setPlaying(true); break;
+      case "showWidget": showBar(); reply(true); return;
+      case "highlight": active = true; highlight(msg.index, msg.total); setNow(msg.index, msg.total); setPlaying(true); break;
+      case "progress": active = true; showBar(); setNow(msg.index, msg.total, "Reading the explanation aloud…"); setPlaying(true); break;
+      case "preparing":
+        showBar(); setStatus("preparing…");
+        $(".now").textContent = `Preparing the Teacher voice on your graphics card — starts in about ${msg.eta} s. (Choose Kokoro in ⚙ to start straight away.)`;
+        break;
       case "paused": setPlaying(false); break;
       case "resumed": setPlaying(true); break;
       case "stopped": stopped(); break;

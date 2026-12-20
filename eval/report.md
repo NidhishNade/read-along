@@ -62,8 +62,68 @@ Pass bar: mean gist ≥ 9, every sample ≥ 8, mean WER ≤ 8 %, rate 150–185 
 ## Overseer verdict (2026-12-20, pass mark 9/10)
 Code and machine eval: **9.0/10, PASS**. Outstanding gate: the human listening check below.
 
-## Human check (pending)
-Listen to `bf_emma` on one real Pega Academy lesson for ~3 minutes at ×1.05, then record:
-- Clear? (yes/no) · Not jumbled? (yes/no) · Energetic enough? (yes/no)
-- Words misheard:
-If it sounds flat, raise the default speed to ×1.1 and re-run `eval/clarity_eval.py`.
+## Human check, round 1 (2026-12-20): FAIL
+The user listened on Pega Academy:
+- "Monotonous tone with a flat pitch, more robotic."
+- "It loses the page's inbuilt structure."
+- They wanted it "as a teacher explains to a student".
+
+The Overseer re-scored the build at **5.5/10, FAIL**. The machine eval had passed text where a heading and its bullets run together in one breath (`list-heading` above).
+
+## v0.2 rebuild (Overseer-approved plan)
+- **Structure:** each sentence is tagged heading, list item, note or table cell. Timed pauses are played as silence:
+  - 150 ms between sentences, 500 ms at a new paragraph
+  - 900 ms before a top-level heading, 700 ms before a sub-heading, 350 ms after a heading
+  - 300 ms between list items, 450 ms around notes
+
+  Headings are read at ×0.92. Numbered lists say "Step N.", and notes say "Note." unless the text already has a label.
+- **Second voice for headings and notes:** British female → George, British male → Emma, American female → Michael, American male → Heart.
+- **Optional Teacher voice:** Chatterbox on an NVIDIA GPU, copying the chosen Kokoro voice, with exaggeration 0.55 (0.45 for headings), cfg 0.4 and temperature 0.8.
+  - It prepares ahead, then plays, keeping at least 20 s buffered, with a time estimate shown in the widget.
+  - If a sentence is more than 1 s late, Kokoro reads it instead. After 3 such misses in 20 sentences it switches to Kokoro for the rest.
+  - It unloads Ollama from the GPU only with the user's consent, and only when memory is short.
+- **New UI:** a draggable floating widget (closed shadow DOM) and word meanings on double-click (local Ollama, with the sentence as context).
+
+### Evidence (real Chrome 158, live Pega Academy lessons)
+| Check | Result |
+|---|---|
+| Teacher vs Kokoro pitch movement (pyin, 4 identical sentences) | spread **+57%**, 5–95% range **+69%** (target ≥ +25%) |
+| Word errors, Teacher, all 29 sentences of case-lifecycle-design | **3.0%**, mostly spelling such as "lifecycle"; "+" was read as "pus", fixed to "plus" |
+| Word errors, Kokoro vs Teacher (4 sentences) | 5.0% / 5.0% (only "life cycle" heard as "lifecycle") |
+| Full Teacher lesson, cold, local AI loaded, consent on | first audio 53.6 s · 39/39 sentences in Teacher · 0 Kokoro fill-ins · unplanned silence p95 **15 ms** (max 16 ms) |
+| Skip within a Teacher lesson | back: 26 ms · forward: 4 ms |
+| Structure on 5 lessons | every content heading found; lists 100%; notes found; the only "missing" heading is the duplicate title in the side table of contents (skipped on purpose) |
+| Collapsed-parts notice | video-player menu buttons no longer counted (old rule: 6 false positives, new: 0) |
+| Widget, skip, drag, speed, word meanings (13 checks) | all PASS · meaning: ~10 s cold, ~1 s warm |
+| Unit tests | 14/14 |
+
+Known gaps:
+- Pega's image hotspots ("click the + icons") hide their text, so it isn't read. This is the likeliest remaining cause of "lost structure".
+- Coverage on the SLA lesson is ~86%, put down to its video player; this hasn't been spot-checked.
+- The Kokoro-vs-Teacher A/B preview hasn't been built.
+
+## Overseer verdict v0.2 (2026-12-20, pass mark 9/10)
+Round 1: 8.0 with 5 must-fixes. All were fixed and evidenced above.
+
+**Code: 9.0/10, PASS**
+
+| Criterion | Score |
+|---|---|
+| Gist | 9 |
+| Voice | 8.5 (provisional) |
+| Structure | 9 |
+| Reliability | 9 |
+| Setup | 7.5 |
+
+The product gate stays open until the human re-listen.
+
+## Human check, round 2 (pending)
+Do a blind A/B of Kokoro (structured) vs Teacher on an unseen lesson (data-pages/v6), about 3 minutes each. Record:
+1. Section starts and list steps are easy to follow (yes/no)
+2. Teacher "sounds like someone explaining", rated /5 (needs ≥ 4)
+3. The second voice for headings and notes helps (yes/no)
+4. No stalls, and no jarring switch from Teacher to Kokoro (yes/no)
+5. Pega terms misheard:
+6. Complaint 1 in your own words: was it Chrome Reading mode, or this extension? Is the remaining gap the image hotspots?
+
+If item 2 fails, tune exaggeration and cfg (try 0.65 and 0.3); don't rebuild.

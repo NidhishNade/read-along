@@ -22,6 +22,7 @@
     [/\s*->\s*|\s*→\s*/g, " then "],
     [/\s*=>\s*/g, " gives "],
     [/(\d)\s*%/g, "$1 percent"],
+    [/(^|\s)\+(?=\s|$)/g, "$1plus"],            // "click the + icons" → "plus" (the voice said "pus")
     [/(^|\s)~(?=\d)/g, "$1about "],
     [/\bhttps?:\/\/\S+/gi, "(link)"],
     [/\bwww\.\S+/gi, "(link)"],
@@ -111,7 +112,55 @@
     return /[.!?:;]["'”’)\]]?$/.test(s) ? s : s + ".";
   }
 
-  const api = { normalizeForSpeech, splitSentences, ensureEndPunct };
+  // ---------- teacher-style pacing (Overseer-approved numbers, 2026-12-20) ----------
+  // items: [{ k: "p"|"h"|"li"|"note"|"cell", lvl, grp }] in reading order (grp = block/paragraph id).
+  // Returns per item: g = silence in ms BEFORE it, r = speed multiplier, alt = use the second voice.
+  const PAUSE = { sentence: 150, para: 500, h2: 900, h3: 700, afterHeading: 350, li: 300, note: 450 };
+  function gapBefore(prev, cur) {
+    if (!prev) return 0;
+    if (prev.grp === cur.grp) return PAUSE.sentence;
+    if (cur.k === "h") return cur.lvl <= 2 ? PAUSE.h2 : PAUSE.h3;
+    if (prev.k === "h") return PAUSE.afterHeading;
+    if (cur.k === "note" || prev.k === "note") return PAUSE.note;
+    if (cur.k === "li" && prev.k === "li") return PAUSE.li;
+    return PAUSE.para;
+  }
+  function pacing(items) {
+    return items.map((it, i) => ({
+      g: gapBefore(items[i - 1], it),
+      r: it.k === "h" ? 0.92 : 1,
+      alt: it.k === "h" || it.k === "note",
+    }));
+  }
+  // A contrasting partner voice for headings and notes (same accent, other gender).
+  const PARTNER = { bf: "bm_george", bm: "bf_emma", af: "am_michael", am: "af_heart" };
+  function partnerVoice(voice) {
+    return PARTNER[String(voice).slice(0, 2)] || "bm_george";
+  }
+
+  // Kokoro voices offered in the widget and popup (ids must match companion/server.py VOICES).
+  const KOKORO_VOICES = [
+    ["bf_emma", "Emma — British, bright & clear"],
+    ["bf_isabella", "Isabella — British, warm"],
+    ["bm_george", "George — British, confident"],
+    ["bm_fable", "Fable — British, lively"],
+    ["bm_lewis", "Lewis — British, calm"],
+    ["af_heart", "Heart — American, energetic"],
+    ["af_bella", "Bella — American, upbeat"],
+    ["am_michael", "Michael — American, steady"],
+  ];
+
+  // Pull one word (or a short hyphenated term) out of a text node around an offset.
+  function wordAt(text, offset) {
+    const isW = (c) => /[\p{L}\p{N}'’-]/u.test(c || "");
+    let a = offset, b = offset;
+    while (a > 0 && isW(text[a - 1])) a--;
+    while (b < text.length && isW(text[b])) b++;
+    const w = text.slice(a, b).replace(/^['’-]+|['’-]+$/g, "");
+    return /\p{L}/u.test(w) && w.length <= 40 ? w : "";
+  }
+
+  const api = { normalizeForSpeech, splitSentences, ensureEndPunct, pacing, partnerVoice, PAUSE, KOKORO_VOICES, wordAt };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ReadAlongText = api;
 })(typeof self !== "undefined" ? self : this);

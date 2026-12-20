@@ -4,10 +4,12 @@ importScripts("lib/text.js");
 const T = self.ReadAlongText;
 
 const DEFAULTS = {
-  engine: "kokoro",          // "kokoro" (local open-source voice) | "chrome" (built-in voices)
+  engine: "kokoro",          // "kokoro" (local) | "teacher" (expressive, local GPU) | "chrome" (built-in voices)
   voice: "bf_emma",
   speed: 1.05,
   chromeVoice: "",
+  partner: true,             // headings & notes in a second voice (teacher-style contrast)
+  freeGpu: false,            // Teacher voice may unload the local AI from the GPU when memory is short (opt-in)
   server: "http://127.0.0.1:8765",
   model: "qwen2.5:7b-instruct",
 };
@@ -52,7 +54,8 @@ async function ensureOffscreen() {
   if (await hasOffscreen()) return;
   if (!creating) {
     creating = chrome.offscreen
-      .createDocument({ url: "offscreen.html", reasons: ["AUDIO_PLAYBACK"], justification: "Play read-aloud audio" })
+      .createDocument({ url: "offscreen.html", reasons: ["AUDIO_PLAYBACK", "BLOBS"],
+        justification: "Play read-aloud audio, and keep audio clips (blobs) while the teacher voice prepares" })
       .finally(() => (creating = null));
   }
   await creating;
@@ -78,11 +81,15 @@ async function chromeSpeak(st, i) {
     if (gen !== ttsGen) return;
     if (idx >= st.sentences.length) return finish(true);
     onProgress(idx);
+    const p = (st.pace && st.pace[idx]) || { r: 1 };
     chrome.tts.speak(st.sentences[idx], {
-      voiceName, lang: voiceName ? undefined : "en-GB", rate: s.speed, enqueue: false,
+      voiceName, lang: voiceName ? undefined : "en-GB", rate: s.speed * p.r, enqueue: false,
       onEvent: (ev) => {
         if (gen !== ttsGen) return;
-        if (ev.type === "end" || ev.type === "error") speakOne(idx + 1);
+        if (ev.type === "end" || ev.type === "error") {
+          const next = st.pace && st.pace[idx + 1];
+          setTimeout(() => speakOne(idx + 1), next ? next.g : 150);   // teacher pauses between parts
+        }
       },
     });
   };
@@ -95,11 +102,12 @@ async function playFrom(st, i) {
   st.playing = true;
   delete st.fresh;
   await setState(st);
-  if (st.engine === "kokoro") {
+  if (st.engine !== "chrome") {
     ttsGen++; chrome.tts.stop();
     const s = await settings();
     await ensureOffscreen();
-    toOffscreen({ type: "kplay", sentences: st.sentences, index: st.index, voice: s.voice, speed: s.speed, server: s.server });
+    toOffscreen({ type: "kplay", engine: st.engine, sentences: st.sentences, pace: st.pace || null, index: st.index, voice: s.voice,
+      voice2: s.partner ? T.partnerVoice(s.voice) : s.voice, speed: s.speed, server: s.server, freeGpu: !!s.freeGpu });
   } else {
     toOffscreen({ type: "kstop" });
     chromeSpeak(st, st.index);
@@ -108,12 +116,13 @@ async function playFrom(st, i) {
 
 async function start(tabId, mode, fallbackText) {
   await stopAll();
-  let sentences = [], startIndex = 0, highlight = false;
+  let sentences = [], startIndex = 0, highlight = false, pace = null;
   try {
     await chrome.scripting.executeScript({ target: { tabId }, files: ["lib/text.js", "content.js"] });
     const res = await chrome.tabs.sendMessage(tabId, { type: "collect", mode });
     if (res && res.sentences && res.sentences.length) {
       sentences = res.sentences; startIndex = res.startIndex || 0; highlight = true;
+      if (Array.isArray(res.pace) && res.pace.length === sentences.length) pace = res.pace;
     } else if (res && res.raw) sentences = toSpoken(res.raw);
   } catch (e) { /* PDF viewer, chrome:// pages, web store: cannot inject */ }
   if (!sentences.length && fallbackText) { sentences = toSpoken(fallbackText); highlight = false; }
@@ -121,7 +130,7 @@ async function start(tabId, mode, fallbackText) {
   const s = await settings();
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab && tab.url ? tab.url.split("#")[0] : "";
-  const st = { tabId, sentences, index: startIndex, engine: s.engine, playing: true, highlight, url };
+  const st = { tabId, sentences, pace, index: startIndex, engine: s.engine, playing: true, highlight, url };
   await playFrom(st, startIndex);
   return { ok: true };
 }
@@ -164,8 +173,8 @@ async function stopAll() {
 function lessonOf(st) {
   if (!st) return null;
   if (st.resume) return st.resume;
-  const { tabId, sentences, index, highlight, url, engine } = st;
-  return { tabId, sentences, index, highlight, url, engine };
+  const { tabId, sentences, pace, index, highlight, url, engine } = st;
+  return { tabId, sentences, pace, index, highlight, url, engine };
 }
 
 async function control(action, index) {
@@ -179,14 +188,14 @@ async function control(action, index) {
   if (action === "pause" || (action === "toggle" && st.playing)) {
     if (st.playing) {
       await mutate((s) => { s.playing = false; });
-      if (st.engine === "kokoro") toOffscreen({ type: "kpause" });
+      if (st.engine !== "chrome") toOffscreen({ type: "kpause" });
       else { ttsGen++; chrome.tts.stop(); }
       toTab(st.tabId, { type: "paused" });
     }
     return;
   }
   if (action === "toggle") {
-    if (st.engine === "kokoro" && !st.fresh && (await hasOffscreen())) {
+    if (st.engine !== "chrome" && !st.fresh && (await hasOffscreen())) {
       await mutate((s) => { s.playing = true; });
       toOffscreen({ type: "kresume" });
       toTab(st.tabId, { type: "resumed" });
@@ -221,6 +230,40 @@ async function explain(text, mode = "explain") {
   }
 }
 
+const PREVIEW_TEXT = "Hi! Let's learn this together. A case type is a template for a piece of work, like a loan application.";
+
+async function health() {
+  const s = await settings();
+  try {
+    const h = await (await fetch(s.server + "/health", { signal: AbortSignal.timeout(2000) })).json();
+    return { ok: true, ollama: !!h.ollama, teacher: h.teacher || null };
+  } catch (e) { return { ok: false }; }
+}
+
+// Word meanings: ask the local AI for the meaning in this sentence; remember answers for the session.
+const meanings = new Map();
+async function define(word, context) {
+  word = String(word || "").trim().slice(0, 40);
+  if (!word) return { error: "No word" };
+  const key = word.toLowerCase() + "|" + String(context || "").slice(0, 160);
+  if (meanings.has(key)) return meanings.get(key);
+  const res = await explain(`WORD: ${word}\nSENTENCE: ${String(context || "").slice(0, 500)}`, "define");
+  if (res.text) { meanings.set(key, res); if (meanings.size > 300) meanings.delete(meanings.keys().next().value); }
+  return res;
+}
+
+// Toolbar icon: open the floating widget on the page. Pages we can't touch (chrome://, the PDF viewer,
+// the Web Store) get the classic popup instead.
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["lib/text.js", "content.js"] });
+    await chrome.tabs.sendMessage(tab.id, { type: "showWidget" });
+  } catch (e) {
+    await chrome.action.setPopup({ tabId: tab.id, popup: "popup.html" });
+    chrome.action.openPopup().catch(() => {});
+  }
+});
+
 // ---------- wiring ----------
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.target === "offscreen") return; // not for us
@@ -229,10 +272,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.type === "progress") await onProgress(msg.index);
       else if (msg.type === "done") await finish(true);
       else if (msg.type === "kerror") await fallbackToChrome(msg.index, msg.error);
+      else if (msg.type === "preparing") { const st = await getState(); if (st) toTab(st.tabId, { type: "preparing", eta: msg.eta }); }
+      else if (msg.type === "notice") { const st = await getState(); if (st) toTab(st.tabId, { type: "notice", text: msg.text }); }
       return;
     }
     switch (msg.type) {
-      case "start": return start(msg.tabId, msg.mode, msg.text);
+      case "start": return start(msg.tabId || (sender.tab && sender.tab.id), msg.mode, msg.text);
       case "control": return control(msg.action, msg.index);
       case "speakText": {   // read text with no highlight (e.g. an explanation)
         const tabId = msg.tabId || (sender.tab && sender.tab.id);
@@ -246,6 +291,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: true };
       }
       case "explain": return explain(msg.text, msg.mode);
+      case "define": return define(msg.word, msg.context);
+      case "health": return health();
+      case "chromeVoices":
+        return (await chrome.tts.getVoices()).filter((v) => /^en/i.test(v.lang || "")).map((v) => ({ voiceName: v.voiceName, lang: v.lang }));
+      case "preview": {   // a short sample in the chosen voice; a lesson being read resumes afterwards
+        const tabId = sender.tab && sender.tab.id;
+        const old = await getState();
+        const resume = old && old.tabId === tabId ? lessonOf(old) : null;
+        if (resume) silence(); else await stopAll();
+        const s = await settings();
+        const st = { tabId, sentences: toSpoken(PREVIEW_TEXT), index: 0, engine: s.engine, playing: true, highlight: false, resume };
+        await playFrom(st, 0);
+        return { ok: true };
+      }
+      case "notice": return toTab(msg.tabId || (sender.tab && sender.tab.id), { type: "notice", text: msg.text });
       case "getState": {
         const st = await getState();
         return st ? { index: st.index, total: st.sentences.length, playing: st.playing, engine: st.engine } : null;
@@ -262,6 +322,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 });
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (!info.url) return;
+  chrome.action.setPopup({ tabId, popup: "" }).catch(() => {});   // a normal page again → icon opens the widget
   const st = await getState();
   const page = st && (st.highlight ? st : st.resume);
   // Ignore in-page "#section" jumps; stop only when the page itself changes.
@@ -280,9 +341,11 @@ async function onHotkey(command, tab) {
 
 // Speed or voice changed in the popup while reading: replay the current sentence with it.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== "sync" || !(changes.speed || changes.voice || changes.chromeVoice)) return;
+  if (area !== "sync" || !(changes.speed || changes.voice || changes.chromeVoice || changes.partner || changes.engine)) return;
   const st = await getState();
-  if (st && st.playing) playFrom(st, st.index);
+  if (!st) return;
+  if (changes.engine) { st.engine = changes.engine.newValue; if (st.resume) st.resume.engine = st.engine; }
+  if (st.playing) playFrom(st, st.index); else if (changes.engine) setState(st);
 });
 
 chrome.runtime.onInstalled.addListener(() => {

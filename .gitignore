@@ -3,3 +3,4 @@ __pycache__/
 eval/audio/
 eval/*.wav
 *.zip
+eval/fixtures/

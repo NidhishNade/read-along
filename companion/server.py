@@ -5,8 +5,12 @@ Ollama model. Nothing leaves your computer.
 
   GET  /health                 -> {"ok": true, "kokoro": bool, "ollama": bool}
   GET  /voices                 -> list of voices
-  POST /tts      {text, voice, speed}       -> audio/wav
-  POST /explain  {text, mode, model}        -> {"text": "..."}   mode: explain | glossary
+  POST /tts      {text, voice, speed, engine, kind} -> audio/wav   engine: kokoro | teacher
+  POST /explain  {text, mode, model}        -> {"text": "..."}   mode: explain | glossary | define
+
+The optional "teacher" engine uses Chatterbox (MIT, Resemble AI) on an NVIDIA GPU for a more expressive,
+explaining tone. It clones the chosen Kokoro voice, loads only when there is enough free GPU memory,
+and unloads after 5 idle minutes. Without it everything still works with Kokoro.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import io
 import json
 import os
 import threading
+import time
 import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -86,6 +91,12 @@ PROMPTS = {
         "plain-English meaning based on the passage, as 'Term: meaning.' on its own line. No markdown."
         "\n\nPassage:\n{text}"
     ),
+    "define": (
+        "A learner clicked on a word while reading. Give the meaning of WORD as it is used in SENTENCE, "
+        "in plain British English, in at most 2 short sentences. If it is a technical or product term, "
+        "say what it means in that field. Then add 'Example:' and one short everyday example. "
+        "No markdown, do not repeat the question.\n\n{text}"
+    ),
 }
 
 _pipelines: dict = {}
@@ -121,13 +132,147 @@ def synthesize(text: str, voice: str, speed: float) -> bytes:
         return data
 
 
+# ---------- optional "teacher" engine (Chatterbox, GPU) ----------
+TEACHER_MIN_FREE_GB = 3.5
+TEACHER_IDLE_UNLOAD_S = 300
+REF_TEXT = ("Welcome back. Today we're going to look at how this works, step by step, "
+            "and why it matters so much when you design an application.")
+_teacher = {"model": None, "last": 0.0, "status": "not loaded"}
+_teacher_lock = threading.Lock()
+_gpu_busy = threading.Event()   # set while the local AI is answering, so the GPU is shared politely
+
+
+def _teacher_available() -> str:
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return "no NVIDIA GPU"
+        free, _ = torch.cuda.mem_get_info()
+        if _teacher["model"] is None and free < TEACHER_MIN_FREE_GB * 2**30:
+            return (f"only {free / 2**30:.1f} GB GPU memory free (needs {TEACHER_MIN_FREE_GB}); close other GPU apps, "
+                    f"or allow it to unload the local AI in ⚙")
+        import chatterbox  # noqa: F401
+        return ""
+    except ImportError:
+        return "Chatterbox is not installed (pip install chatterbox-tts)"
+    except Exception as e:
+        return f"GPU check failed: {e}"
+
+
+_last_free = [0.0]
+
+
+def _free_gpu_from_ollama() -> list:
+    """The local AI and the teacher voice don't both fit in a typical 8 GB GPU: with both loaded the teacher
+    runs at ~2x real time instead of ~0.9x. Only if the user switched on "free GPU memory" in the widget,
+    and only when free GPU memory is below the teacher's need, ask Ollama to unload its models (they reload
+    by themselves on the next Explain / word meaning). Checked at most every 30 s. Returns what was unloaded."""
+    if time.time() - _last_free[0] < 30 or _gpu_busy.is_set():
+        return []
+    _last_free[0] = time.time()
+    try:
+        import torch
+        free, _ = torch.cuda.mem_get_info()
+        if free >= TEACHER_MIN_FREE_GB * 2**30:
+            return []
+    except Exception:
+        return []
+    done = []
+    try:
+        with urllib.request.urlopen(f"{OLLAMA}/api/ps", timeout=2) as r:
+            models = [m["name"] for m in json.loads(r.read()).get("models", [])]
+        for name in models:
+            body = json.dumps({"model": name, "keep_alive": 0}).encode()
+            urllib.request.urlopen(urllib.request.Request(f"{OLLAMA}/api/generate", data=body,
+                                   headers={"Content-Type": "application/json"}), timeout=10).read()
+            print(f"Unloaded {name} from the GPU to make room for the teacher voice.", flush=True)
+            done.append(name)
+    except Exception:
+        pass
+    return done
+
+
+def _ref_wav(voice: str) -> str:
+    """A short clip of the Kokoro voice for Chatterbox to copy, so the Teacher keeps the same accent."""
+    d = Path.home() / ".read-along" / "refs"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{voice}.wav"
+    if not f.exists():
+        f.write_bytes(synthesize(REF_TEXT, voice, 1.0))
+    return str(f)
+
+
+def teacher_tts(text: str, voice: str, kind: str, free_gpu: bool = False, freed: list | None = None) -> bytes:
+    key = ("teacher", text, voice, kind)
+    with _lock:
+        if key in _cache:
+            _cache.move_to_end(key)
+            return _cache[key]
+    ref = _ref_wav(voice)
+    if free_gpu and freed is not None:
+        freed.extend(_free_gpu_from_ollama())
+    with _teacher_lock:
+        if _gpu_busy.is_set():
+            raise RuntimeError("GPU busy with the local AI")
+        if _teacher["model"] is None:
+            why = _teacher_available()
+            if why:
+                _teacher["status"] = why
+                raise RuntimeError(why)
+            from chatterbox.tts import ChatterboxTTS
+            _teacher["status"] = "loading"
+            _teacher["model"] = ChatterboxTTS.from_pretrained(device="cuda")
+            _teacher["status"] = "ready"
+        m = _teacher["model"]
+        _teacher["last"] = time.time()
+        expected = max(0.6, len(text) / 15.0)   # seconds at a normal speaking rate
+        for attempt in range(2):
+            wav = m.generate(text, audio_prompt_path=ref, exaggeration=0.45 if kind == "h" else 0.55,
+                             cfg_weight=0.4, temperature=0.8)
+            audio = wav.squeeze(0).cpu().numpy()
+            dur = len(audio) / m.sr
+            if 0.5 * expected <= dur <= 2.0 * expected:   # catches skipped or invented words
+                break
+        else:
+            raise RuntimeError(f"teacher clip length looked wrong ({dur:.1f}s for {len(text)} chars)")
+        _teacher["last"] = time.time()
+    audio = np.concatenate([audio, np.zeros(int(m.sr * 0.08), dtype=np.float32)])
+    buf = io.BytesIO()
+    sf.write(buf, audio, m.sr, format="WAV", subtype="PCM_16")
+    data = buf.getvalue()
+    with _lock:
+        _cache[key] = data
+        if len(_cache) > 200:
+            _cache.popitem(last=False)
+    return data
+
+
+def _unload_idle_teacher():
+    while True:
+        time.sleep(30)
+        with _teacher_lock:
+            if _teacher["model"] is not None and time.time() - _teacher["last"] > TEACHER_IDLE_UNLOAD_S:
+                _teacher["model"] = None
+                _teacher["status"] = "unloaded (idle)"
+                try:
+                    import torch
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                print("Teacher voice unloaded after 5 idle minutes.", flush=True)
+
+
 def ollama_generate(prompt: str, model: str) -> str:
     body = json.dumps({"model": model, "prompt": prompt, "stream": False,
                        "options": {"temperature": 0.2}}).encode()
     req = urllib.request.Request(f"{OLLAMA}/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=180) as r:
-        return json.loads(r.read())["response"].strip()
+    _gpu_busy.set()
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return json.loads(r.read())["response"].strip()
+    finally:
+        _gpu_busy.clear()
 
 
 def ollama_up() -> bool:
@@ -166,6 +311,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if getattr(self, "_freed", ""):
+            self.send_header("X-ReadAlong-Unloaded", self._freed)
+            self._freed = ""
         self.end_headers()
         self.wfile.write(body)
 
@@ -179,7 +327,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._origin_ok():
             return self._json(403, {"error": "origin not allowed"})
         if self.path == "/health":
-            return self._json(200, {"ok": True, "kokoro": True, "ollama": ollama_up(), "model": DEFAULT_MODEL})
+            return self._json(200, {"ok": True, "kokoro": True, "ollama": ollama_up(), "model": DEFAULT_MODEL,
+                                    "teacher": _teacher["status"]})
         if self.path == "/voices":
             return self._json(200, VOICES)
         self._json(404, {"error": "not found"})
@@ -199,6 +348,14 @@ class Handler(BaseHTTPRequestHandler):
                 voice = data.get("voice", "bf_emma")
                 voice = voice if voice in VOICE_IDS else "bf_emma"
                 speed = min(max(float(data.get("speed", 1.05)), 0.6), 1.6)
+                if data.get("engine") == "teacher":
+                    try:
+                        freed: list = []
+                        wav = teacher_tts(text, voice, str(data.get("kind", "")), bool(data.get("free_gpu")), freed)
+                        self._freed = ",".join(freed)
+                        return self._send(200, wav, "audio/wav")
+                    except Exception as e:
+                        return self._json(503, {"error": f"teacher voice unavailable: {e}"})
                 return self._send(200, synthesize(text, voice, speed), "audio/wav")
             if self.path == "/explain":
                 mode = data.get("mode", "explain")
@@ -231,6 +388,7 @@ def main():
     if not args.no_warmup:
         print("Loading Kokoro voice model (first run downloads ~330 MB)...", flush=True)
         synthesize("Ready.", "bf_emma", 1.0)
+    threading.Thread(target=_unload_idle_teacher, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Read Along companion ready on http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
     srv.serve_forever()
