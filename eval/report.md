@@ -151,3 +151,27 @@ E2E (real Chrome, case-lifecycle lesson, 29 sentences, local AI loaded first):
 | Teacher sentences / Kokoro fill-ins | 39/39, 0 |
 | p95 / max unplanned silence | 16 ms / 21 ms |
 | Skip back / skip forward | 37 ms / 20 ms |
+
+## v0.4: word-by-word highlight + Pega hotspot pictures (2026-12-20)
+- Word highlight: server sends each word's start time (`X-ReadAlong-Words`); the page matches spoken words to page
+  words (handles "plus" for "+", "for example" for "e.g.", added "Step 2.") and paints the word inside a light
+  sentence tint. Kokoro timings come from the model; the Teacher (no timings of its own) borrows Kokoro's rhythm for
+  the same sentence, stretched onto its speech.
+- Pictures: Pega's "click the + icons" images are H5P ImageHotspots; their text is in the page's settings JSON.
+  Read as "This picture has N points to explore. Point 1. …" at the picture's place, with a ring drawn around it
+  (in the widget's own layer). The "This content is now archived…" banner is skipped.
+
+| Check (real Chrome, routing-work lesson; Whisper small.en for timing) | Result |
+|---|---|
+| Hotspot picture announced in reading order / points read | index 30 of 40 / 3 of 3 |
+| Ring on the picture / picture scrolled on screen (2 runs) | within 4 px / PASS |
+| Page words lit (fully read sentences) / steps forward | 27/32 / 30/30 |
+| Kokoro word timing vs audio | median 50 ms, p90 190 ms, 95% within 250 ms |
+| Teacher word timing vs audio | median 100 ms, p90 350 ms, 81% within 250 ms (length guess: 66%) |
+| Chrome built-in Google voice | gives no word events: sentence highlight only |
+| Widget regression (t8b) | 11/11 non-AI checks PASS; "next section" now also stops at pictures |
+| Unit tests | 14/14 |
+
+Overseer: **9/10 PASS**, no must-fixes. Applied its suggestions: no storage read per word, no strong-to-light
+flicker, scroll to a picture only when it starts, short words don't jump ahead, H5P data re-read until found.
+Open: Teacher timing p90 350 ms; OCR for text that really is inside image pixels.

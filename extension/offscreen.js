@@ -18,6 +18,17 @@ const clips = new Map();   // Kokoro: index -> Promise<objectURL>
 const tclips = new Map();  // Teacher: index -> { p: Promise<objectURL>, url, failed }
 let teacherOn = false, teacherBusy = false, playIdx = 0, misses = [];
 const retried = new Set();
+// Word-by-word highlight: watch the playing clip's clock and report each new word (times are in clip seconds,
+// so they stay right at any playback speed).
+let word = null;
+setInterval(() => {
+  if (!word || !word.times || audio.paused) return;
+  const t = audio.currentTime + 0.04;
+  let w = word.last < 0 ? 0 : word.last;
+  while (w + 1 < word.times.length && word.times[w + 1] <= t) w++;
+  if (word.times[w] > t) return;
+  if (w !== word.last) { word.last = w; send({ type: "word", index: word.i, w }); }
+}, 40);
 
 const send = (msg) => chrome.runtime.sendMessage({ from: "offscreen", ...msg }).catch(() => {});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,14 +59,18 @@ async function fetchWav(body, info) {
   if (info) {
     info.dur = Math.max(0, blob.size - 44) / 48000;   // 24 kHz, 16-bit mono WAV
     info.unloaded = r.headers.get("X-ReadAlong-Unloaded") || "";
+    const w = r.headers.get("X-ReadAlong-Words");
+    info.words = w ? w.split(",").map(Number) : null;   // start time of each spoken word
   }
   return URL.createObjectURL(blob);
 }
 
 function clip(i) {
   if (!clips.has(i)) {
-    const p = fetchWav({ text: q.sentences[i], voice: voiceFor(i), speed: q.speed * pace(i).r });
+    const info = {};
+    const p = fetchWav({ text: q.sentences[i], voice: voiceFor(i), speed: q.speed * pace(i).r }, info);
     p.catch(() => {});
+    p.info = info;
     clips.set(i, p);
   }
   return clips.get(i);
@@ -134,10 +149,11 @@ async function source(i, g) {
     const t = tclips.get(i);
     if (t && !t.url && !t.failed) await Promise.race([t.p.catch(() => {}), sleep(1000)]);
     if (g !== gen) return null;
-    if (t && t.url) { record(true); return { url: t.url, rate: q.speed * pace(i).r, src: "teacher" }; }
+    if (t && t.url) { record(true); return { url: t.url, rate: q.speed * pace(i).r, src: "teacher", words: t.words }; }
     record(false);
   }
-  return { url: await clip(i), rate: 1, src: "kokoro" };
+  const url = await clip(i);
+  return { url, rate: 1, src: "kokoro", words: (clips.get(i) && clips.get(i).info || {}).words };
 }
 function record(ok) {
   misses.push(!ok);
@@ -159,6 +175,7 @@ async function playAt(i, g) {
   else if (i + 1 < q.sentences.length && !(tclips.get(i + 1) || {}).url) clip(i + 1);   // ready-made fill-in if the teacher runs late
   audio.src = src.url;
   audio.playbackRate = src.rate;
+  word = { i, times: src.words || null, last: -1 };
   audio.onended = () => {
     const old = clips.get(i); clips.delete(i);     // teacher clips are kept for skipping back
     if (old) old.then((u) => URL.revokeObjectURL(u), () => {});

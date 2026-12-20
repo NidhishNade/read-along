@@ -86,6 +86,10 @@ async function chromeSpeak(st, i) {
       voiceName, lang: voiceName ? undefined : "en-GB", rate: s.speed * p.r, enqueue: false,
       onEvent: (ev) => {
         if (gen !== ttsGen) return;
+        if (ev.type === "word" && st.highlight) {   // Chrome voices report where each word starts
+          const w = (st.sentences[idx].slice(0, ev.charIndex).match(/\S+/g) || []).length;
+          toTab(st.tabId, { type: "word", index: idx, w });
+        }
         if (ev.type === "end" || ev.type === "error") {
           const next = st.pace && st.pace[idx + 1];
           setTimeout(() => speakOne(idx + 1), next ? next.g : 150);   // teacher pauses between parts
@@ -97,7 +101,9 @@ async function chromeSpeak(st, i) {
 }
 
 // ---------- playback control ----------
+let wordTab;   // tab that gets word-by-word highlights (undefined = not known yet, e.g. after the worker slept)
 async function playFrom(st, i) {
+  wordTab = st.highlight ? st.tabId : null;
   st.index = Math.max(0, Math.min(i, st.sentences.length - 1));
   st.playing = true;
   delete st.fresh;
@@ -273,6 +279,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       else if (msg.type === "done") await finish(true);
       else if (msg.type === "kerror") await fallbackToChrome(msg.index, msg.error);
       else if (msg.type === "preparing") { const st = await getState(); if (st) toTab(st.tabId, { type: "preparing", eta: msg.eta }); }
+      else if (msg.type === "word") {   // ~3 a second: avoid a storage read each time
+        if (wordTab === undefined) { const st = await getState(); wordTab = st && st.highlight ? st.tabId : null; }
+        if (wordTab != null) toTab(wordTab, { type: "word", index: msg.index, w: msg.w });
+      }
       else if (msg.type === "notice") { const st = await getState(); if (st) toTab(st.tabId, { type: "notice", text: msg.text }); }
       return;
     }

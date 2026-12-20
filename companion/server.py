@@ -100,6 +100,55 @@ PROMPTS = {
     ),
 }
 
+# ---------- word timings (for word-by-word highlighting) ----------
+import re as _re
+
+def _alnum(t: str) -> str:
+    return _re.sub(r"[^0-9a-z]", "", t.lower())
+
+
+def word_starts(text: str, toks: list, total: float, lead: float = 0.05, tail: float = 0.15) -> list:
+    """Start time (seconds) of every whitespace-separated word of `text`.
+    `toks` = [(token_text, start)] from Kokoro; words it doesn't cover (or all words, when toks is empty, as
+    for the Teacher voice) are spread between their neighbours in proportion to their length."""
+    words = text.split()
+    owner, stream = [], []
+    for wi, w in enumerate(words):
+        a = _alnum(w)
+        stream.append(a)
+        owner += [wi] * len(a)
+    s = "".join(stream)
+    starts = [None] * len(words)
+    cur = 0
+    for tt, t0 in toks:
+        tt = _alnum(tt)
+        if not tt or t0 is None:
+            continue
+        k = s.find(tt, cur, cur + len(tt) + 12)
+        if k < 0:
+            continue
+        if starts[owner[k]] is None:
+            starts[owner[k]] = float(t0)
+        cur = k + len(tt)
+    # fill gaps by length between known anchors
+    n = len(words)
+    anchors = [(-1, lead)] + [(i, t) for i, t in enumerate(starts) if t is not None] + [(n, max(lead, total - tail))]
+    for (ia, ta), (ib, tb) in zip(anchors, anchors[1:]):
+        if ib - ia <= 1:
+            continue
+        span = range(ia + 1, ib)
+        wts = [len(words[i]) + 2 for i in span]
+        t0 = ta if ia >= 0 else lead
+        step_total = max(0.0, tb - t0)
+        acc = len(words[ia]) + 2 if ia >= 0 else 0   # the anchor word itself takes time too
+        denom = acc + sum(wts)
+        run = acc
+        for i, w in zip(span, wts):
+            starts[i] = t0 + step_total * run / denom
+            run += w
+    return [round(t, 2) for t in starts]
+
+
 _pipelines: dict = {}
 _lock = threading.Lock()
 _cache: "OrderedDict[tuple, bytes]" = OrderedDict()
@@ -114,19 +163,29 @@ def pipeline_for(voice: str):
     return _pipelines[lang]
 
 
-def synthesize(text: str, voice: str, speed: float) -> bytes:
+def synthesize(text: str, voice: str, speed: float) -> tuple:
+    """Returns (wav bytes, start time of each word)."""
     key = (text, voice, round(speed, 2))
     with _lock:  # Kokoro is not thread-safe; the cache is shared too
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
         pipe = pipeline_for(voice)
-        parts = [np.asarray(audio) for _, _, audio in pipe(text, voice=voice, speed=speed) if audio is not None]
+        parts, toks, off = [], [], 0.0
+        for r in pipe(text, voice=voice, speed=speed):
+            if r.audio is None:
+                continue
+            a = np.asarray(r.audio)
+            for t in (getattr(r, "tokens", None) or []):
+                if getattr(t, "start_ts", None) is not None:
+                    toks.append((t.text, off + t.start_ts))
+            parts.append(a)
+            off += len(a) / SAMPLE_RATE
         audio = np.concatenate(parts) if parts else np.zeros(SAMPLE_RATE // 4, dtype=np.float32)
         audio = np.concatenate([audio, np.zeros(int(SAMPLE_RATE * 0.12), dtype=np.float32)])  # tiny breath
         buf = io.BytesIO()
         sf.write(buf, audio, SAMPLE_RATE, format="WAV", subtype="PCM_16")
-        data = buf.getvalue()
+        data = (buf.getvalue(), word_starts(text, toks, len(audio) / SAMPLE_RATE, lead=0.0, tail=0.12))
         _cache[key] = data
         if len(_cache) > 200:
             _cache.popitem(last=False)
@@ -217,11 +276,36 @@ def _ref_wav(voice: str) -> str:
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{voice}.wav"
     if not f.exists():
-        f.write_bytes(synthesize(REF_TEXT, voice, 1.0))
+        f.write_bytes(synthesize(REF_TEXT, voice, 1.0)[0])
     return str(f)
 
 
-def teacher_tts(text: str, voice: str, kind: str, free_gpu: bool = False, freed: list | None = None) -> bytes:
+def _speech_span(audio: np.ndarray, sr: int) -> tuple:
+    """(start, end) in seconds of the speech in a clip, ignoring silence at the edges."""
+    fr = max(1, int(sr * 0.02))
+    n = len(audio) // fr
+    if n == 0:
+        return 0.0, len(audio) / sr
+    e = np.sqrt(np.mean(audio[: n * fr].reshape(n, fr) ** 2, axis=1))
+    on = np.flatnonzero(e > max(0.008, float(np.percentile(e, 60)) * 0.12))
+    return (on[0] * 0.02, (on[-1] + 1) * 0.02) if len(on) else (0.0, len(audio) / sr)
+
+
+def teacher_word_starts(text: str, voice: str, audio: np.ndarray, sr: int) -> list:
+    """Chatterbox Turbo gives no word timings. Borrow Kokoro's rhythm for the same sentence (cheap, and
+    cached) and stretch it onto the Teacher's speech: median error ~0.1 s vs ~0.14 s for a length guess."""
+    t_lead, t_end = _speech_span(audio, sr)
+    try:
+        kwav, kstarts = synthesize(text, voice, 1.0)
+        ka, ksr = sf.read(io.BytesIO(kwav), dtype="float32")
+        k_lead, k_end = _speech_span(ka, ksr)
+        scale = (t_end - t_lead) / max(k_end - k_lead, 1e-3)
+        return [round(max(0.0, t_lead + (t - k_lead) * scale), 2) for t in kstarts]
+    except Exception:
+        return word_starts(text, [], len(audio) / sr, lead=t_lead, tail=len(audio) / sr - t_end)
+
+
+def teacher_tts(text: str, voice: str, kind: str, free_gpu: bool = False, freed: list | None = None) -> tuple:
     key = ("teacher", text, voice, kind)
     with _lock:
         if key in _cache:
@@ -261,7 +345,7 @@ def teacher_tts(text: str, voice: str, kind: str, free_gpu: bool = False, freed:
     audio = np.concatenate([audio, np.zeros(int(m.sr * 0.08), dtype=np.float32)])
     buf = io.BytesIO()
     sf.write(buf, audio, m.sr, format="WAV", subtype="PCM_16")
-    data = buf.getvalue()
+    data = (buf.getvalue(), teacher_word_starts(text, voice, audio, m.sr))
     with _lock:
         _cache[key] = data
         if len(_cache) > 200:
@@ -333,6 +417,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if getattr(self, "_words", None) is not None:
+            self.send_header("X-ReadAlong-Words", ",".join(f"{t:.2f}" for t in self._words))
+            self._words = None
         if getattr(self, "_freed", ""):
             self.send_header("X-ReadAlong-Unloaded", self._freed)
             self._freed = ""
@@ -373,12 +460,13 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("engine") == "teacher":
                     try:
                         freed: list = []
-                        wav = teacher_tts(text, voice, str(data.get("kind", "")), bool(data.get("free_gpu")), freed)
+                        wav, self._words = teacher_tts(text, voice, str(data.get("kind", "")), bool(data.get("free_gpu")), freed)
                         self._freed = ",".join(freed)
                         return self._send(200, wav, "audio/wav")
                     except Exception as e:
                         return self._json(503, {"error": f"teacher voice unavailable: {e}"})
-                return self._send(200, synthesize(text, voice, speed), "audio/wav")
+                wav, self._words = synthesize(text, voice, speed)
+                return self._send(200, wav, "audio/wav")
             if self.path == "/explain":
                 mode = data.get("mode", "explain")
                 prompt = PROMPTS.get(mode, PROMPTS["explain"]).format(text=text)

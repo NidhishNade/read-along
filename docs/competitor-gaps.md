@@ -21,8 +21,8 @@ Feature claims come from each tool's own page or README. Nothing was tested hand
 ## Where we are behind, ranked by value for learning
 | # | Missing feature | Who has it | Effort | Notes |
 |---|---|---|---|---|
-| 1 | **Word-by-word highlight** | Speechify, ReadTone, NaturalReader | M | Kokoro gives word timings; Chrome voices give word events |
-| 2 | **Read text inside images** (OCR) | Speechify, NaturalReader | M | Likely the Pega "+ hotspot" gap. Local options: Tesseract.js or a small vision model in Ollama |
+| 1 | ~~Word-by-word highlight~~ **done in v0.4** | Speechify, ReadTone, NaturalReader | M | Kokoro word timings; Teacher borrows Kokoro's rhythm; Chrome voices where they report words |
+| 2 | ~~Read text inside images~~ **Pega hotspots done in v0.4** (OCR of real image text still open) | Speechify, NaturalReader | M | Likely the Pega "+ hotspot" gap. Local options: Tesseract.js or a small vision model in Ollama |
 | 3 | **Pronunciation fixes list** (say "Pega" as "PEG-uh", etc.) | ReadX, NaturalReader | S | A user-editable table in ⚙ |
 | 4 | **Full PDF reading with highlight** | all three | M | Open PDFs in a bundled pdf.js viewer |
 | 5 | **More shortcuts**: stop, back, forward, faster, slower | ken107 (Alt+P/O/,/.) | S | We have only Alt+Shift+R |

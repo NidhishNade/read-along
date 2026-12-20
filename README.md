@@ -6,7 +6,8 @@ read and listen at the same time. Optionally ask a **local AI** to "explain this
 
 - 🗣 Natural open-source voices: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0),
   running on **your** computer, so there are no accounts, no API keys and no cost.
-- 🟨 Sentence highlighting that never alters the page (CSS Custom Highlight API).
+- 🟨 **Word-by-word highlighting** inside a lightly tinted sentence, without changing the page (CSS Custom Highlight API).
+- 🖼 Reads the hidden text of Pega's "click the + icons" pictures (H5P hotspots) as *Point 1, Point 2…*, with a ring around the picture.
 - 🧑‍🏫 Reads like a teacher: pauses before new sections, headings and notes in a second voice,
   "Step 2." for numbered steps, "Note." for callouts.
 - 🎛 Floating widget you can drag anywhere: play/pause, skip line, next/previous section, speed, voice
@@ -86,6 +87,7 @@ accent stays the same, but speaks with more expression.
 | Meaning of a word | **Double-click** it (or switch on *Click any word for its meaning* in ⚙) |
 | Explain a paragraph | 💡 **Explain** in the widget, or select text → right-click → *Explain simply (local AI)* |
 | Change voice / speed | ⚙ in the widget (**▶ Try** plays a sample) |
+| Pictures with + hotspots | Read automatically where the picture is: "This picture has 3 points to explore. Point 1…" |
 | PDFs | Select text in the PDF → right-click → *Read aloud: selection* (no highlight in Chrome's PDF viewer) |
 
 ### Voices
@@ -115,7 +117,7 @@ See [`eval/report.md`](eval/report.md) for measured clarity scores.
 - Nothing is sent to the cloud: the text goes only to the companion and Ollama on your own PC.
 
 ## Roadmap
-Word-level highlighting · full PDF reading with highlight (pdf.js viewer) · iframe content · no-install
+Full PDF reading with highlight (pdf.js viewer) · iframe content · no-install
 in-browser voice (kokoro-js / WebGPU) · Chrome Web Store release.
 
 ## Licence

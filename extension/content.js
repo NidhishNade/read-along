@@ -10,7 +10,8 @@
     "[aria-hidden='true'],[hidden],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary']," +
     "[role='dialog'],form,.ra-host";
   // Site furniture that isn't learning content (feedback widgets, help links, version banners).
-  const BOILER = /^(did you find this (content|page|article) helpful|was this (page|article) helpful|yes\.?$|no\.?$|get help\.?$|suggest an edit|want to help us improve|\d+ ?(%|percent) found this|verify the version tags|skip to main content|share this|print\.?$|this (topic|module) is available in the following)/i;
+  const BOILER = /^(did you find this (content|page|article) helpful|was this (page|article) helpful|yes\.?$|no\.?$|get help\.?$|suggest an edit|want to help us improve|\d+ ?(%|percent) found this|verify the version tags|skip to main content|share this|print\.?$|this (topic|module) is available in the following|progress is not calculated)/i;
+  const ARCHIVED = /\b(is|has been) (now )?archived\b[^.]*no longer (being )?(updated|maintained)|^progress is not calculated/i;
   let items = [];   // { range, spoken, para }
   let current = -1;
 
@@ -112,7 +113,7 @@
     let grp = 0;
     for (const g of groups(root)) {
       const { text, map } = indexText(g.nodes);
-      if (!/[A-Za-z0-9]/.test(text) || BOILER.test(text.trim())) continue;
+      if (!/[A-Za-z0-9]/.test(text) || BOILER.test(text.trim()) || (ARCHIVED.test(text) && text.length < 400)) continue;
       const kind = kindOf(g.block, root);
       grp++;
       let cursor = 0, first = true;
@@ -126,16 +127,69 @@
         const at = text.indexOf(s, cursor);
         if (at >= 0) {
           cursor = at + s.length;
-          const a = map[at], b = map[at + s.length - 1];
+          const a = map[at], b = map[at + s.length - 1];   // (at is reused for word mapping)
           range = document.createRange();
           range.setStart(a.node, a.offset);
           range.setEnd(b.node, b.offset + 1);
         }
-        list.push({ range, spoken, para: text.trim(), k: kind.k, lvl: kind.lvl, grp });
+        list.push({ range, spoken, para: text.trim(), k: kind.k, lvl: kind.lvl, grp, src: range ? { text, map, at, len: s.length } : null });
       }
     }
+    addPictureText(list, root, () => ++grp);
     list.collapsed = collapsedCount(root);
     return list;
+  }
+
+  // ---------- text hidden inside pictures (Pega's H5P "click the + icons" hotspot images) ----------
+  // The hotspot text isn't in the picture's pixels: it is in the page's H5P settings. Read it exactly,
+  // right where the picture is, as "Point 1. …", "Point 2. …".
+  function h5pContents() {
+    if (h5pContents.v) return h5pContents.v;   // cache only a found result (the page may still be loading)
+    try {
+      const el = document.querySelector("script[data-drupal-selector='drupal-settings-json']");
+      const j = el && JSON.parse(el.textContent);
+      h5pContents.v = (j && j.h5p && j.h5p.H5PIntegration && j.h5p.H5PIntegration.contents) || null;
+    } catch (e) { /* not a Drupal/H5P page */ }
+    return h5pContents.v || null;
+  }
+  function htmlChunks(html) {
+    const d = new DOMParser().parseFromString(String(html).replace(/<\/(p|li|div|h\d|td|br)\s*>|<br\s*\/?>/gi, "$&\n"), "text/html");
+    return (d.body.textContent || "").split("\n").map((t) => t.replace(/\s+/g, " ").trim()).filter((t) => /[A-Za-z0-9]/.test(t))
+      .map((t) => T.ensureEndPunct(t));
+  }
+  function hotspotTexts(el) {
+    const c = h5pContents();
+    const d = c && c["cid-" + el.getAttribute("data-content-id")];
+    if (!d || !/^H5P\.ImageHotspots/.test(d.library || "")) return null;
+    let j; try { j = JSON.parse(d.jsonContent); } catch (e) { return null; }
+    const spots = (j.hotspots || []).map((h) => {
+      const parts = h.header ? [T.ensureEndPunct(String(h.header).trim())] : [];
+      for (const it of h.content || []) if (/^H5P\.(Text|AdvancedText)/.test(it.library || "") && it.params && it.params.text) parts.push(...htmlChunks(it.params.text));
+      return parts.join(" ");
+    }).filter((t) => /[A-Za-z0-9]/.test(t));
+    return spots.length ? spots : null;
+  }
+  function addPictureText(list, root, nextGrp) {
+    for (const el of root.querySelectorAll("iframe[data-content-id], .h5p-content[data-content-id]")) {
+      if (!visible(el)) continue;
+      const spots = hotspotTexts(el);
+      if (!spots) continue;
+      const add = [{ range: null, el, k: "h", lvl: 4, grp: nextGrp(), para: "",   // a section start: "next section" stops here
+        spoken: `This picture has ${spots.length} point${spots.length > 1 ? "s" : ""} to explore.` }];
+      spots.forEach((t, n) => {
+        const grp = nextGrp(); let first = true;
+        for (const s of T.splitSentences(t)) {
+          let spoken = T.ensureEndPunct(T.normalizeForSpeech(s));
+          if (!/[A-Za-z0-9]/.test(spoken)) continue;
+          if (first) spoken = `Point ${n + 1}. ${spoken}`;
+          first = false;
+          add.push({ range: null, el, k: "li", grp, para: t, spoken });
+        }
+      });
+      let at = list.findIndex((it) => it.range && (el.compareDocumentPosition(it.range.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (at < 0) at = list.length;
+      list.splice(at, 0, ...add);
+    }
   }
 
   function collect(mode) {
@@ -178,6 +232,8 @@
     const s = document.createElement("style");
     s.id = "ra-style";
     s.textContent = "::highlight(ra-current){background-color:#ffd43b;color:#111}" +
+      "::highlight(ra-sent){background-color:rgba(255,212,59,.32);color:inherit}" +
+      "::highlight(ra-word){background-color:#ffc21a;color:#111;text-decoration:underline 2px #b45309}" +
       "::highlight(ra-para){background-color:rgba(255,212,59,.16)}";
     (document.head || document.documentElement).appendChild(s);
   }
@@ -185,9 +241,13 @@
     current = i;
     const it = items[i];
     setStatus(`${i + 1} / ${total}`);
-    if (!it || !it.range || !HL) return;
+    ring(it && !it.range ? it.el : null);
+    if (HL) { CSS.highlights.delete("ra-sent"); CSS.highlights.delete("ra-word"); }
+    if (!it || !it.range || !HL) { if (HL) CSS.highlights.delete("ra-current"); return; }
     ensureStyle();
-    CSS.highlights.set("ra-current", new Highlight(it.range));
+    // once word timings are flowing, start each sentence in its light colour (no strong-then-light flicker)
+    CSS.highlights.set(wordMode ? "ra-sent" : "ra-current", new Highlight(it.range));
+    if (wordMode) CSS.highlights.delete("ra-current");
     const rect = it.range.getBoundingClientRect();
     if (rect.top < 70 || rect.bottom > innerHeight - 130) {
       const el = it.range.startContainer.parentElement;
@@ -195,8 +255,86 @@
     }
   }
   function clearHighlight() {
-    if (HL) { CSS.highlights.delete("ra-current"); CSS.highlights.delete("ra-para"); }
+    if (HL) for (const n of ["ra-current", "ra-sent", "ra-word", "ra-para"]) CSS.highlights.delete(n);
+    ring(null);
   }
+
+  // ---------- word by word ----------
+  // The voice reads a cleaned-up sentence ("plus" for "+", "Step 2." added…), so match each spoken word to
+  // the word on the page; words the page doesn't have keep the previous word lit.
+  let wordMode = false;
+  const wnorm = (w) => w.toLowerCase().replace(/[^0-9a-z]/g, "");
+  function wordMap(it) {
+    if (it.wm !== undefined) return it.wm;
+    it.wm = null;
+    if (!it.src) return null;
+    const { text, at, len } = it.src;
+    const page = [], re = /\S+/g, seg = text.slice(at, at + len);
+    for (let m; (m = re.exec(seg)); ) page.push({ n: wnorm(m[0]), a: at + m.index, b: at + m.index + m[0].length - 1 });
+    const sp = it.spoken.split(/\s+/).filter(Boolean).map(wnorm);
+    const to = new Array(sp.length).fill(-1);
+    let p = 0;
+    for (let j = 0; j < sp.length; j++) {
+      if (!sp[j]) continue;
+      const look = sp[j].length <= 3 ? 2 : 5;   // short words ("a", "the") repeat: don't jump far ahead for them
+      for (let k = p; k < Math.min(page.length, p + look); k++) if (page[k].n && page[k].n === sp[j]) { to[j] = k; p = k + 1; break; }
+    }
+    // spoken words with no exact match ("plus" for "+", "for example" for "e.g.") share the page words between matches
+    let lastJ = -1, lastP = -1;
+    for (let j = 0; j <= sp.length; j++) {
+      if (j < sp.length && to[j] < 0) continue;
+      const nextP = j < sp.length ? to[j] : page.length, gapJ = j - lastJ - 1, gapP = nextP - lastP - 1;
+      if (gapJ > 0 && gapP > 0) for (let g = 0; g < gapJ; g++) to[lastJ + 1 + g] = lastP + 1 + Math.min(gapP - 1, Math.floor(g * gapP / gapJ));
+      lastJ = j; lastP = nextP;
+    }
+    it.wm = { to, page };
+    return it.wm;
+  }
+  function wordHighlight(i, w) {
+    if (i !== current || !HL) return;
+    const it = items[i], wm = it && it.range && wordMap(it);
+    const k = wm ? wm.to[w] : -1;
+    if (k == null || k < 0) return;
+    const pw = wm.page[k], a = it.src.map[pw.a], b = it.src.map[pw.b];
+    if (!a || !b) return;
+    try {
+      const r = document.createRange();
+      r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset + 1);
+      ensureStyle();
+      CSS.highlights.delete("ra-current");
+      CSS.highlights.set("ra-sent", new Highlight(it.range));
+      CSS.highlights.set("ra-word", new Highlight(r));
+      wordMode = true;
+    } catch (e) { /* page changed under us */ }
+  }
+
+  // A ring around the picture whose hidden text is being read (drawn in our own layer, page untouched).
+  let ringEl = null, ringFor = null;
+  function placeRing() {
+    if (!ringEl || !ringFor) return;
+    const r = ringFor.getBoundingClientRect();
+    Object.assign(ringEl.style, { display: "block", left: r.left - 4 + "px", top: r.top - 4 + "px", width: r.width + 8 + "px", height: r.height + 8 + "px" });
+  }
+  let ringTimer = null;
+  function ring(el) {
+    const sameAsBefore = el && ringFor === el;
+    ringFor = el;
+    if (!ringEl && sh) ringEl = sh.querySelector(".ring");
+    if (!ringEl) return;
+    if (!el) { ringEl.style.display = "none"; clearInterval(ringTimer); ringTimer = null; return; }
+    // content above may still be loading and push the picture down, so keep the ring on it
+    if (!ringTimer) ringTimer = setInterval(placeRing, 250);
+    const show = () => {
+      if (ringFor !== el) return;
+      const r = el.getBoundingClientRect();
+      if (r.top < 60 || r.top > innerHeight - 200) el.scrollIntoView({ block: r.height > innerHeight - 180 ? "start" : "center", behavior: "instant" });
+      placeRing();
+    };
+    if (!sameAsBefore) { show(); setTimeout(show, 800); }   // again once late-loading content above has settled
+    else placeRing();                                         // later points: don't fight a reader who scrolled away
+  }
+  addEventListener("scroll", placeRing, { passive: true, capture: true });
+  addEventListener("resize", placeRing, { passive: true });
 
   // Alt+click a sentence to jump there while reading.
   document.addEventListener("click", (e) => {
@@ -264,7 +402,9 @@
     .bubble{max-width:320px;background:#fff;color:#111;padding:10px 12px;border:1px solid #e5e7eb;z-index:2}
     .bubble b{font-size:15px}
     .bubble .m{margin:4px 0 8px;white-space:pre-wrap}
-    .bubble .br{display:flex;gap:6px}`;
+    .bubble .br{display:flex;gap:6px}
+    .ring{position:fixed;display:none;pointer-events:none;border:3px solid #ffd43b;border-radius:12px;
+      box-shadow:0 0 0 5px rgba(255,212,59,.22)}`;
 
   function showBar() {
     if (host) { host.style.display = ""; return; }
@@ -274,6 +414,7 @@
     // "closed": page scripts get host.shadowRoot === null, so they can't read or click the widget.
     sh = host.attachShadow({ mode: "closed" });
     sh.innerHTML = `<style>${CSS_W}</style>
+      <div class="ring" aria-hidden="true"></div>
       <div class="card" role="region" aria-label="Read Along player">
         <div class="head" title="Drag to move">
           <span class="grip">⋮⋮</span><span class="title">Read Along</span>
@@ -539,7 +680,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideBubble(); });
 
   function stopped() {
-    clearHighlight(); items = []; current = -1; active = false; total = 0;
+    clearHighlight(); items = []; current = -1; active = false; total = 0; wordMode = false;
     if (host) { setPlaying(false); setStatus("finished"); $(".fill").style.width = "0"; }
   }
 
@@ -548,6 +689,7 @@
       case "collect": reply(collect(msg.mode)); return;
       case "showWidget": showBar(); reply(true); return;
       case "highlight": active = true; highlight(msg.index, msg.total); setNow(msg.index, msg.total); setPlaying(true); break;
+      case "word": wordHighlight(msg.index, msg.w); break;
       case "progress": active = true; showBar(); setNow(msg.index, msg.total, "Reading the explanation aloud…"); setPlaying(true); break;
       case "preparing":
         showBar(); setStatus("preparing…");
